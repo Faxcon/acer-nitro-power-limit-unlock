@@ -70,7 +70,7 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
 | Model / Variant | Platform & ODM | Analyzed BIOS File / Version | Power Limit Mechanism | Applicable Fix | Live Test Status |
 |---|---|---|---|---|---|
 | **ANV16-41** | AMD (Phoenix Zen4) / Compal | `anv16-41_1.05_bios.bin` (`V1.05 $JH6FH`) | `ProjectHookDxe`: EC `0x04 = 0x06` (**135 W**) | **`ProjectHookFix`** (`0x04 <- 0x0A`) | **✅ Live-tested (Working)** |
-| **ANV16-42** | AMD (Zen4 / Zen5) / Compal | `KH62H.bin`, `KH62K.bin` (`V1.15`) | `ProjectHookDxe`: EC `0x04 = 0x06` (**135 W**) | **`ProjectHookFix`** (`0x04 <- 0x0A`) | ⏳ Not live-tested yet *(Statically identical — expected to work)* |
+| **ANV16-42** | AMD (Zen4 / Zen5) / Compal | `KH62H.bin`, `KH62K.bin` (`V1.15`) | `ProjectHookDxe`: EC `0x04 = 0x06` (**135 W**) | **`ProjectHookFix`** (`0x04 <- 0x0A`) | **❌ Live test failed** *(Reported ineffective — under investigation)* |
 | **ANV16-61** | AMD (Zen4 / Zen5) / Compal | `KH62H.bin`, `KH62K.bin` (`V1.15`, twin) | `ProjectHookDxe`: EC `0x04 = 0x06` (**135 W**) | **`ProjectHookFix`** (`0x04 <- 0x0A`) | ⏳ Not live-tested yet *(Statically identical — expected to work)* |
 | **ANV15-41** | AMD (Rembrandt Zen3+) / Quanta | `ZYT.fd` (`V1.52 $ZYT1`, EC `ZYT $1.11`) | `A01ODMDxe` + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | **✅ Live-tested (RWEverything + PawnIO, Working)** |
 | **ANV15-42** | AMD (Phoenix Zen4) / Quanta | `ZYTA.fd` (`V1.26 $ZYTA`, EC `ZYTA $1.07`) | `A01ODMDxe` + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | ⏳ Not live-tested yet *(Statically compatible — expected to work)* |
@@ -103,7 +103,8 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
 Targets Compal models with the `ProjectHookDxe` lock (`EC RAM 0x04 <- 0x0A`).
 
 - **Verified Working (Live-Tested):** `ANV16-41` (AMD)
-- **Expected to Work (Statically Identical):** `ANV16-42` (AMD), `ANV16-61` (AMD)
+- **Expected to Work (Statically Identical):** `ANV16-61` (AMD)
+- **Reported Not Working (Live Test Failed):** `ANV16-42` (AMD) *(under investigation)*
 
 #### Install
 
