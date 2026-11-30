@@ -1,7 +1,5 @@
 # Acer Nitro V15 / V16 / V16S — BIOS & EC Power Limit Unlock Guide
 
-**Language:** **English** | [Türkçe](README_TR.md)
-
 A comprehensive technical guide covering the root causes of the **~135 W input power limit** and **Hybrid Power battery drain** observed across Acer Nitro V15, V16, and V16S laptops, along with safe runtime unlock solutions, a full BIOS/model compatibility matrix, and setup instructions.
 
 > [!IMPORTANT]
@@ -93,9 +91,9 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
 > **Prerequisites:**
 > 1. Open **PowerShell as Administrator** for all commands below.
 > 2. Install the official signed **PawnIO** driver from [https://pawnio.eu](https://pawnio.eu) before running either fix.
-> 3. **Folder Path Note:** In the installation commands below, replace `<EXTRACTED_PATH>` with the actual folder path where you downloaded or extracted this repository/archive (for example, `C:\Users\YourName\Downloads\AcerNitroFix`).  
->    *Tip:* In Windows File Explorer, open the extracted folder, right-click the `ProjectHookFix` or `ACTPFix` folder, select **Copy as path**, and run `cd "<pasted-path>"` in PowerShell—or **Shift + Right-click** inside the folder and choose **Open in Terminal** / **Open PowerShell window here**.
-> 4. Internet access is used on first run to automatically download the signed `LpcACPIEC.bin` module from `namazso/PawnIO.Modules` (for offline setups, place `LpcACPIEC.bin` or the release `.zip` inside the same fix folder before installing).
+> 3. **Option A (Recommended)** below downloads the latest scripts directly from [https://github.com/Faxcon/acer-nitro-power-limit-unlock](https://github.com/Faxcon/acer-nitro-power-limit-unlock) and installs the Scheduled Task automatically.
+> 4. **Option B (Manual / Offline):** If you downloaded or extracted the repository ZIP manually, replace `<EXTRACTED_PATH>` with your actual folder path (for example, `C:\Users\YourName\Downloads\acer-nitro-power-limit-unlock-main`). *Tip:* In File Explorer, right-click the `ProjectHookFix` or `ACTPFix` folder, select **Copy as path**, and run `cd "<pasted-path>"` in PowerShell.
+> 5. Internet access is used on first run to automatically download the signed `LpcACPIEC.bin` module from `namazso/PawnIO.Modules` (for offline setups, place `LpcACPIEC.bin` or the release `.zip` inside the same fix folder before installing).
 
 ---
 
@@ -107,12 +105,27 @@ Targets Compal models with the `ProjectHookDxe` lock (`EC RAM 0x04 <- 0x0A`).
 - **Expected to Work (Statically Identical):** `ANV16-42` (AMD), `ANV16-61` (AMD)
 
 #### Install
-First navigate to the `ProjectHookFix` folder inside wherever you extracted the files (replace `<EXTRACTED_PATH>` with your actual folder path):
+
+**Option A — Download from GitHub & Install in One Step (Recommended):**
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$zip  = "$env:TEMP\acer-nitro-unlock.zip"
+$dest = "$env:TEMP\acer-nitro-unlock"
+Invoke-WebRequest -Uri "https://github.com/Faxcon/acer-nitro-power-limit-unlock/archive/refs/heads/main.zip" -OutFile $zip -UseBasicParsing
+Expand-Archive -Path $zip -DestinationPath $dest -Force
+Push-Location "$dest\acer-nitro-power-limit-unlock-main\ProjectHookFix"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install_projecthookfix_task.ps1
+Pop-Location
+Remove-Item $zip, $dest -Recurse -Force -ErrorAction SilentlyContinue
+```
+
+**Option B — From a Manually Downloaded / Extracted Folder:**
+Navigate to the `ProjectHookFix` folder inside wherever you extracted the files (replace `<EXTRACTED_PATH>` with your actual folder path):
 ```powershell
 cd "<EXTRACTED_PATH>\ProjectHookFix"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install_projecthookfix_task.ps1
 ```
-*(The installer permanently copies the script into `C:\ProgramData\projecthookfix` and registers the Scheduled Task; once installed, you can safely delete the temporary extracted folder.)*
+*(The installer permanently copies the script into `C:\ProgramData\projecthookfix` and registers the Scheduled Task; once installed, you can safely delete any manually extracted folder.)*
 
 #### Verify Execution
 Trigger the scheduled task manually (default boot delay is 20 seconds; wait ~25 seconds before checking the log):
@@ -174,12 +187,27 @@ Targets Quanta 8051 EC models with the `ACTP` lock (`EC RAM 0x6D <- 0x07`).
 - **Expected to Work (Statically Confirmed):** `ANV15-42` (AMD), `ANV15-A31` (AMD), `ANV16S-41` (AMD), `ANV16S-61` (AMD), `ANV16-72` (Intel)
 
 #### Install
-First navigate to the `ACTPFix` folder inside wherever you extracted the files (replace `<EXTRACTED_PATH>` with your actual folder path):
+
+**Option A — Download from GitHub & Install in One Step (Recommended):**
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$zip  = "$env:TEMP\acer-nitro-unlock.zip"
+$dest = "$env:TEMP\acer-nitro-unlock"
+Invoke-WebRequest -Uri "https://github.com/Faxcon/acer-nitro-power-limit-unlock/archive/refs/heads/main.zip" -OutFile $zip -UseBasicParsing
+Expand-Archive -Path $zip -DestinationPath $dest -Force
+Push-Location "$dest\acer-nitro-power-limit-unlock-main\ACTPFix"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install_actpfix_task.ps1
+Pop-Location
+Remove-Item $zip, $dest -Recurse -Force -ErrorAction SilentlyContinue
+```
+
+**Option B — From a Manually Downloaded / Extracted Folder:**
+Navigate to the `ACTPFix` folder inside wherever you extracted the files (replace `<EXTRACTED_PATH>` with your actual folder path):
 ```powershell
 cd "<EXTRACTED_PATH>\ACTPFix"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install_actpfix_task.ps1
 ```
-*(Optional: On supported models with a 230 W+ charger, you may pass `-TargetValue 0x08` to request the 230 W profile instead of the default `0x07` / 180 W. The installer permanently copies the script into `C:\ProgramData\actpfix`, after which you can delete the temporary extracted folder.)*
+*(Optional: On supported models with a 230 W+ charger, you may pass `-TargetValue 0x08` to request the 230 W profile instead of the default `0x07` / 180 W. The installer permanently copies the script into `C:\ProgramData\actpfix`, after which you can delete any manually extracted folder.)*
 
 #### Verify Execution
 Trigger the scheduled task manually (default task delay is 15 seconds; wait ~20 seconds before checking the log):
@@ -249,7 +277,7 @@ powershell.exe -NoProfile -Command "Remove-EventLog -Source 'ACTPFix' -ErrorActi
 
 ## 6. License
 
-> **Note on Licensing:** Under the GNU Affero General Public License v3.0 (AGPL-3.0), all derivative works, redistributions, and network/hosted deployments must preserve copyright and attribution notices and be released under the same license. *(Note: Standard GNU GPL/AGPL licenses do not legally prohibit commercial use; if strict prohibition of all commercial projects is required, consider pairing a non-commercial code license such as PolyForm Noncommercial 1.0.0 with CC BY-NC-SA 4.0 for documentation instead.)*
+> **Note on Licensing:** Under the GNU Affero General Public License v3.0 (AGPL-3.0), all derivative works, redistributions, and network/hosted deployments must preserve copyright and attribution notices and be released under the same license.
 
 ```text
 Acer Nitro Power Limit Unlock Guide & Scripts
