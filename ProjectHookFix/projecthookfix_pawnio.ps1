@@ -1,18 +1,24 @@
-# projecthookfix_pawnio.ps1 - EC RAM 0x04 <- 0x0A via PawnIO + signed LpcACPIEC module
-# Works with Windows PowerShell 5.1 AND PowerShell 7+.
+# projecthookfix_pawnio.ps1 - Compal EC RAM 0x04 <- 0x0A (230W) via PawnIO + signed LpcACPIEC module
+# Compatible with Windows PowerShell 5.1 AND PowerShell 7+.
 # Run in an elevated shell:
 #   powershell.exe -ExecutionPolicy Bypass -File .\projecthookfix_pawnio.ps1
 #   pwsh           -ExecutionPolicy Bypass -File .\projecthookfix_pawnio.ps1
+# Optional flags:
+#   -ReadOnly          Only read and display EC RAM 0x04 without modifying it
+#   -TargetValue 0x08  Write a custom adapter code (default: 0x0A = 230W)
+#   -DelaySeconds 0    Override startup delay (default: 0s interactive, 20s as SYSTEM)
+#   -Force             Write even if initial value is not 0x06/0x08/TargetValue
 #
-# Requires: PawnIO (official signed edition) installed.
-# PawnIOLib.dll is auto-detected from registry / Program Files / PATH.
-# LpcACPIEC.bin is auto-downloaded from the latest release if missing,
-# or can be placed manually next to this script.
-#
-# PawnIO's LpcACPIEC module only allows ports 0x62 and 0x66 and exposes:
-#   ioctl_pio_write : in[0]=port, in[1]=value
-#   ioctl_pio_read  : in[0]=port, out[0]=value
-# It requires the "\BaseNamedObjects\Access_EC" mutant to be held.
+# Requires: Official signed PawnIO installed (https://pawnio.eu).
+# Uses official signed LpcACPIEC.bin (ports 0x62/0x66) from namazso/PawnIO.Modules.
+# Requires the "\BaseNamedObjects\Access_EC" mutant to be held.
+
+param(
+    [int]$DelaySeconds = -1,
+    [byte]$TargetValue = 0x0A,
+    [switch]$ReadOnly,
+    [switch]$Force
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -25,22 +31,57 @@ function Write-Log([string]$m) {
     Add-Content -Path $logFile -Value $line -ErrorAction SilentlyContinue
 }
 
-# Delay so the PawnIO driver is ready at boot (0 for immediate testing)
-$delay = 20
-if ($env:PROJECTHOOKFIX_DELAY) { $delay = [int]$env:PROJECTHOOKFIX_DELAY }
-elseif ($env:ECFIX_DELAY) { $delay = [int]$env:ECFIX_DELAY }
+if ($DelaySeconds -lt 0) {
+    if ($env:PROJECTHOOKFIX_DELAY) { $DelaySeconds = [int]$env:PROJECTHOOKFIX_DELAY }
+    elseif ($env:ECFIX_DELAY) { $DelaySeconds = [int]$env:ECFIX_DELAY }
+    elseif ($env:USERNAME -eq "SYSTEM") { $DelaySeconds = 20 }
+    else { $DelaySeconds = 0 }
+}
 
-Write-Log ("START: user=" + $env:USERNAME + ", ps=" + $PSVersionTable.PSVersion + ", delay=" + $delay + "s")
+Write-Log ("START: user=" + $env:USERNAME + ", ps=" + $PSVersionTable.PSVersion + ", delay=" + $DelaySeconds + "s, target=0x" + ("{0:X2}" -f $TargetValue) + ", readOnly=" + $ReadOnly)
 
 $handle = [IntPtr]::Zero
 $mutex  = $null
 $owned  = $false
 
 try {
-    if ($delay -gt 0) { Start-Sleep -Seconds $delay }
+    if ($DelaySeconds -gt 0) { Start-Sleep -Seconds $DelaySeconds }
 
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+    # 1. Detect manually placed LpcACPIEC.bin in subfolder if not next to script
     if (-not (Test-Path $blob)) {
-        Write-Log "Downloading latest signed LpcACPIEC module..."
+        $subBin = Get-ChildItem -Path $dir -Filter "LpcACPIEC.bin" -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($subBin) {
+            Copy-Item -Path $subBin.FullName -Destination $blob -Force
+            Write-Log ("Found local LpcACPIEC.bin at: " + $subBin.FullName)
+        }
+    }
+
+    # 2. Extract LpcACPIEC.bin if user placed a PawnIO.Modules release .zip in this folder
+    if (-not (Test-Path $blob)) {
+        $localZips = Get-ChildItem -Path $dir -Filter "*.zip" -File -ErrorAction SilentlyContinue
+        foreach ($zf in $localZips) {
+            try {
+                $zip = [System.IO.Compression.ZipFile]::OpenRead($zf.FullName)
+                try {
+                    $entry = $zip.Entries | Where-Object { $_.Name -eq "LpcACPIEC.bin" } | Select-Object -First 1
+                    if ($entry) {
+                        [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $blob, $true)
+                        Write-Log ("Extracted LpcACPIEC.bin from local archive: " + $zf.Name)
+                        break
+                    }
+                } finally {
+                    $zip.Dispose()
+                }
+            } catch { }
+        }
+    }
+
+    # 3. Auto-download latest official signed release if still missing
+    if (-not (Test-Path $blob)) {
+        Write-Output "Downloading latest official signed LpcACPIEC.bin module..."
+        Write-Log "Downloading latest official signed LpcACPIEC.bin module..."
         try {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
             $downloadUrl = $null
@@ -48,14 +89,16 @@ try {
 
             try {
                 $release = Invoke-RestMethod -Uri "https://api.github.com/repos/namazso/PawnIO.Modules/releases/latest" `
-                    -Headers @{ "User-Agent" = "PowerShell" } -UseBasicParsing
+                    -Headers @{ "User-Agent" = "ProjectHookFix-PowerShell" } -UseBasicParsing -TimeoutSec 15
                 $binAsset = $release.assets | Where-Object { $_.name -eq "LpcACPIEC.bin" } | Select-Object -First 1
-                if ($binAsset) {
+                if ($binAsset -and $binAsset.browser_download_url) {
                     $downloadUrl = $binAsset.browser_download_url
                     $isDirectBin = $true
                 } else {
                     $zipAsset = $release.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
-                    if ($zipAsset) { $downloadUrl = $zipAsset.browser_download_url }
+                    if ($zipAsset -and $zipAsset.browser_download_url) {
+                        $downloadUrl = $zipAsset.browser_download_url
+                    }
                 }
             } catch {
                 Write-Log ("GitHub API lookup failed, using fallback release URL: " + $_.Exception.Message)
@@ -70,18 +113,27 @@ try {
             } else {
                 $tmpZip = Join-Path $env:TEMP "pawnio_modules_latest.zip"
                 Invoke-WebRequest -Uri $downloadUrl -OutFile $tmpZip -UseBasicParsing
-                Add-Type -AssemblyName System.IO.Compression.FileSystem
                 $zip = [System.IO.Compression.ZipFile]::OpenRead($tmpZip)
                 try {
                     $entry = $zip.Entries | Where-Object { $_.Name -eq "LpcACPIEC.bin" } | Select-Object -First 1
-                    if (-not $entry) { throw "LpcACPIEC.bin not found in release zip" }
+                    if (-not $entry) { throw "LpcACPIEC.bin not found in release zip ($downloadUrl)" }
                     [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $blob, $true)
-                } finally { $zip.Dispose() }
+                } finally {
+                    $zip.Dispose()
+                }
                 Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
             }
         } catch {
             throw ("Could not download official module (" + $_.Exception.Message + "). You can manually place LpcACPIEC.bin into: " + $dir)
         }
+    }
+
+    $bytes = [System.IO.File]::ReadAllBytes($blob)
+    if ($bytes.Length -lt 64) {
+        throw "LpcACPIEC.bin is too small/corrupt ($($bytes.Length) bytes)."
+    }
+    if ($bytes[0] -eq 0x50 -and $bytes[1] -eq 0x4B) {
+        throw "LpcACPIEC.bin appears to be a .zip file (PK header), not the extracted .bin file."
     }
 
     # --- Locate PawnIOLib.dll -------------------------------------------------
@@ -115,12 +167,13 @@ try {
     Write-Output ("Using PawnIOLib: " + $libPath)
     Write-Log ("Using PawnIOLib: " + $libPath)
 
-    # Build P/Invoke wrapper with the exact DLL path (verbatim string, no double-escaping)
-    if (-not ("Pawn" -as [type])) {
+    if (-not ("ProjectHookEcFast" -as [type])) {
         $cs = @"
 using System;
 using System.Runtime.InteropServices;
-public static class Pawn {
+using System.Threading;
+
+public sealed class ProjectHookEcFast {
     [DllImport(@"$libPath", EntryPoint="pawnio_open_win32", CallingConvention=CallingConvention.StdCall)]
     public static extern int Open(out IntPtr handle);
     [DllImport(@"$libPath", EntryPoint="pawnio_load_win32", CallingConvention=CallingConvention.StdCall)]
@@ -130,6 +183,122 @@ public static class Pawn {
         ulong[] inBuf, UIntPtr inSize, ulong[] outBuf, UIntPtr outSize, out UIntPtr retSize);
     [DllImport(@"$libPath", EntryPoint="pawnio_close_win32", CallingConvention=CallingConvention.StdCall)]
     public static extern int Close(IntPtr handle);
+
+    private readonly IntPtr _h;
+    private readonly ulong[] _in1 = new ulong[1];
+    private readonly ulong[] _in2 = new ulong[2];
+    private readonly ulong[] _out1 = new ulong[1];
+    private readonly UIntPtr _sz1 = new UIntPtr(1);
+    private readonly UIntPtr _sz2 = new UIntPtr(2);
+
+    public byte LastStatus { get; private set; }
+    public byte InitStatus { get; private set; }
+
+    public ProjectHookEcFast(IntPtr handle) { _h = handle; }
+
+    public byte ReadPort(ushort port) {
+        _in1[0] = port;
+        UIntPtr ret;
+        int hr = Execute(_h, "ioctl_pio_read", _in1, _sz1, _out1, _sz1, out ret);
+        if (hr < 0) throw new Exception(string.Format("ioctl_pio_read(0x{0:X2}) failed: 0x{1:X8}", port, hr));
+        return (byte)_out1[0];
+    }
+
+    public void WritePort(ushort port, byte val) {
+        _in2[0] = port;
+        _in2[1] = val;
+        UIntPtr ret;
+        int hr = Execute(_h, "ioctl_pio_write", _in2, _sz2, _out1, UIntPtr.Zero, out ret);
+        if (hr < 0) throw new Exception(string.Format("ioctl_pio_write(0x{0:X2},0x{1:X2}) failed: 0x{2:X8}", port, val, hr));
+    }
+
+    public bool WaitIbfClear(int maxPolls) {
+        for (int i = 0; i < maxPolls; i++) {
+            byte s = ReadPort(0x66);
+            LastStatus = s;
+            if ((s & 0x02) == 0) return true;
+        }
+        return false;
+    }
+
+    public bool WaitObfSet(int maxPolls) {
+        for (int i = 0; i < maxPolls; i++) {
+            byte s = ReadPort(0x66);
+            LastStatus = s;
+            if ((s & 0x01) != 0) return true;
+        }
+        return false;
+    }
+
+    public int ReadEcRam(byte addr) {
+        InitStatus = ReadPort(0x66);
+        ThreadPriority prev = Thread.CurrentThread.Priority;
+        try {
+            Thread.CurrentThread.Priority = ThreadPriority.Highest;
+            for (int attempt = 1; attempt <= 20; attempt++) {
+                bool useBurst = (attempt % 2) == 1;
+                if ((ReadPort(0x66) & 0x01) != 0) ReadPort(0x62);
+
+                if (useBurst) {
+                    if (!WaitIbfClear(800)) continue;
+                    WritePort(0x66, 0x82);
+                    if (WaitObfSet(80)) ReadPort(0x62);
+                }
+
+                if (!WaitIbfClear(800)) {
+                    if (useBurst) { WaitIbfClear(200); WritePort(0x66, 0x83); }
+                    continue;
+                }
+                WritePort(0x66, 0x80);
+
+                if (!WaitIbfClear(800)) {
+                    if (useBurst) { WaitIbfClear(200); WritePort(0x66, 0x83); }
+                    continue;
+                }
+                WritePort(0x62, addr);
+
+                if (WaitObfSet(1200)) {
+                    byte val = ReadPort(0x62);
+                    if (useBurst) {
+                        WaitIbfClear(400);
+                        WritePort(0x66, 0x83);
+                    }
+                    return val;
+                }
+
+                if (useBurst) {
+                    WaitIbfClear(400);
+                    WritePort(0x66, 0x83);
+                }
+            }
+            return -1;
+        } finally {
+            Thread.CurrentThread.Priority = prev;
+        }
+    }
+
+    public void WriteEcRam(byte addr, byte val) {
+        ThreadPriority prev = Thread.CurrentThread.Priority;
+        try {
+            Thread.CurrentThread.Priority = ThreadPriority.Highest;
+            if ((ReadPort(0x66) & 0x01) != 0) ReadPort(0x62);
+            if (!WaitIbfClear(800)) throw new Exception(string.Format("IBF timeout before 0x82 (status=0x{0:X2})", LastStatus));
+            WritePort(0x66, 0x82);
+            if (WaitObfSet(80)) ReadPort(0x62);
+
+            if (!WaitIbfClear(800)) throw new Exception(string.Format("IBF timeout before 0x81 (status=0x{0:X2})", LastStatus));
+            WritePort(0x66, 0x81);
+            if (!WaitIbfClear(800)) throw new Exception(string.Format("IBF timeout before addr (status=0x{0:X2})", LastStatus));
+            WritePort(0x62, addr);
+            if (!WaitIbfClear(800)) throw new Exception(string.Format("IBF timeout before val (status=0x{0:X2})", LastStatus));
+            WritePort(0x62, val);
+            WaitIbfClear(800);
+            WritePort(0x66, 0x83);
+            WaitIbfClear(400);
+        } finally {
+            Thread.CurrentThread.Priority = prev;
+        }
+    }
 }
 "@
         Add-Type -TypeDefinition $cs
@@ -147,70 +316,67 @@ public static class Pawn {
     # Retry: at boot the PawnIO driver may not be ready yet
     $hr = -1
     for ($i = 1; $i -le 10; $i++) {
-        $hr = [Pawn]::Open([ref]$handle)
+        $hr = [ProjectHookEcFast]::Open([ref]$handle)
         if ($hr -ge 0) {
             Write-Log ("pawnio_open OK on attempt " + $i)
             break
         }
         Write-Log ("pawnio_open attempt " + $i + " failed: 0x" + ("{0:X8}" -f $hr))
-        Start-Sleep -Seconds 5
+        Start-Sleep -Seconds 3
     }
     if ($hr -lt 0) {
         throw ("pawnio_open failed after 10 attempts: 0x" + ("{0:X8}" -f $hr))
     }
 
-    $bytes = [System.IO.File]::ReadAllBytes($blob)
     $blobLen = New-Object System.UIntPtr([uint64]$bytes.Length)
-    $hr = [Pawn]::Load($handle, $bytes, $blobLen)
+    $hr = [ProjectHookEcFast]::Load($handle, $bytes, $blobLen)
     if ($hr -lt 0) { throw ("pawnio_load failed: 0x" + ("{0:X8}" -f $hr)) }
 
-    function Write-Port([uint16]$p, [byte]$v) {
-        $in  = [uint64[]]@([uint64]$p, [uint64]$v)
-        $out = New-Object uint64[] 1
-        $inSz  = New-Object System.UIntPtr([uint64]2)
-        $outSz = [UIntPtr]::Zero
-        $ret = [UIntPtr]::Zero
-        $hr  = [Pawn]::Execute($handle, "ioctl_pio_write", $in, $inSz, $out, $outSz, [ref]$ret)
-        if ($hr -lt 0) { throw ("ioctl_pio_write failed: 0x" + ("{0:X8}" -f $hr)) }
+    $ec = New-Object ProjectHookEcFast($handle)
+
+    # Compal adapter code lives at EC XRAM 0xF404 == ACPI EC offset 0x04 (0xFC7E0804)
+    [byte]$ecOffset = 0x04
+    $before = $ec.ReadEcRam($ecOffset)
+    if ($before -lt 0) {
+        throw ("Timeout reading EC RAM 0x04 on port 0x66/0x62 (initStatus=0x" + ("{0:X2}" -f $ec.InitStatus) + ", lastStatus=0x" + ("{0:X2}" -f $ec.LastStatus) + ")")
     }
-    function Read-Port([uint16]$p) {
-        $in  = [uint64[]]@([uint64]$p)
-        $out = New-Object uint64[] 1
-        $inSz  = New-Object System.UIntPtr([uint64]1)
-        $outSz = New-Object System.UIntPtr([uint64]1)
-        $ret = [UIntPtr]::Zero
-        $hr  = [Pawn]::Execute($handle, "ioctl_pio_read", $in, $inSz, $out, $outSz, [ref]$ret)
-        if ($hr -lt 0) { throw ("ioctl_pio_read failed: 0x" + ("{0:X8}" -f $hr)) }
-        return [byte]$out[0]
-    }
-    function Wait-EcIbfClear {
-        for ($t = 0; $t -lt 25; $t++) {
-            if (((Read-Port 0x66) -band 0x02) -eq 0) { return }
-            Start-Sleep -Milliseconds 2
+    Write-Output ("Before: EC RAM 0x04 = 0x" + ("{0:X2}" -f $before))
+    Write-Log    ("Before: EC RAM 0x04 = 0x" + ("{0:X2}" -f $before))
+
+    if ($ReadOnly) {
+        $msg = "READ-ONLY: EC RAM 0x04 = 0x" + ("{0:X2}" -f $before)
+        Write-Output $msg
+        Write-Log $msg
+    } else {
+        if (-not $Force -and $before -ne 0x06 -and $before -ne 0x08 -and $before -ne $TargetValue) {
+            throw ("Safety abort: expected EC RAM 0x04 = 0x06/0x08 (or 0x" + ("{0:X2}" -f $TargetValue) + "), got 0x" + ("{0:X2}" -f $before) + ". Use -Force to override.")
+        }
+
+        if ($before -eq $TargetValue) {
+            $msg = "EC RAM 0x04 already 0x" + ("{0:X2}" -f $before) + " (no change needed)"
+            Write-Output $msg
+            Write-Log ("OK: " + $msg)
+        } else {
+            $after = -1
+            for ($w = 1; $w -le 3; $w++) {
+                $ec.WriteEcRam($ecOffset, $TargetValue)
+                Start-Sleep -Milliseconds 50
+                $after = $ec.ReadEcRam($ecOffset)
+                if ($after -eq $TargetValue) { break }
+                Write-Log ("Write/verify attempt " + $w + " read back " + $after)
+            }
+            if ($after -lt 0) {
+                throw ("Read-back timeout after write (initStatus=0x" + ("{0:X2}" -f $ec.InitStatus) + ", lastStatus=0x" + ("{0:X2}" -f $ec.LastStatus) + ")")
+            }
+            if ($after -ne $TargetValue) {
+                throw ("Verify failed: wrote 0x" + ("{0:X2}" -f $TargetValue) + ", read back 0x" + ("{0:X2}" -f $after))
+            }
+            $msg = "SUCCESS: EC RAM 0x04 = 0x" + ("{0:X2}" -f $after)
+            Write-Output $msg
+            Write-Log ($msg + " (user=" + $env:USERNAME + ")")
         }
     }
-    function Wait-EcObfSet {
-        for ($t = 0; $t -lt 25; $t++) {
-            if (((Read-Port 0x66) -band 0x01) -ne 0) { return }
-            Start-Sleep -Milliseconds 2
-        }
-    }
 
-    # Proven sequence: 0x66<-0x81 (write cmd), 0x62<-0x04 (addr), 0x62<-0x0A (value)
-    Wait-EcIbfClear; Write-Port 0x66 0x81
-    Wait-EcIbfClear; Write-Port 0x62 0x04
-    Wait-EcIbfClear; Write-Port 0x62 0x0A
-    Wait-EcIbfClear
-
-    # Read back: 0x66<-0x80 (read cmd), 0x62<-0x04 (addr), read 0x62
-    Wait-EcIbfClear; Write-Port 0x66 0x80
-    Wait-EcIbfClear; Write-Port 0x62 0x04
-    Wait-EcObfSet
-    $v = Read-Port 0x62
-
-    $msg = "EC RAM 0x04 = 0x" + ("{0:X2}" -f $v)
-    Write-Output $msg
-    Write-Log ("SUCCESS: " + $msg + " (user=" + $env:USERNAME + ")")
     try {
         if (Get-Command Write-EventLog -ErrorAction SilentlyContinue) {
             Write-EventLog -LogName Application -Source "ProjectHookFix" -EventId 200 `
@@ -230,7 +396,7 @@ catch {
     throw
 }
 finally {
-    if ($handle -ne [IntPtr]::Zero) { [void][Pawn]::Close($handle) }
+    if ($handle -ne [IntPtr]::Zero) { [void][ProjectHookEcFast]::Close($handle) }
     if ($mutex -ne $null) {
         if ($owned) { try { $mutex.ReleaseMutex() } catch { } }
         $mutex.Dispose()
