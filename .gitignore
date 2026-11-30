@@ -1,0 +1,5 @@
+*.log
+*.zip
+LpcACPIEC.bin
+.DS_Store
+Thumbs.db
