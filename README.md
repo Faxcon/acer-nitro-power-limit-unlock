@@ -15,6 +15,7 @@ A comprehensive technical guide covering the root causes of the **~135 W input p
 4. [Windows Installation & Management (PowerShell + PawnIO)](#4-windows-installation--management-powershell--pawnio)
 5. [Important Warnings & Disclaimer](#5-important-warnings--disclaimer)
 6. [License](#6-license)
+7. [Donate](#donate)
 
 ---
 
@@ -296,3 +297,24 @@ GNU Affero General Public License for more details.
 You should have received a copy of the GNU Affero General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 ```
+
+---
+
+## Donate
+
+If you find this project useful, you can support its development via cryptocurrency:
+
+<details>
+<summary><b>Show Crypto Wallet Addresses</b></summary>
+<br>
+
+| Network / Coin | Supported Assets | Wallet Address |
+| :--- | :--- | :--- |
+| **EVM Networks** *(Base, Arbitrum, Optimism, Polygon, Ethereum)* | `ETH`, `USDC`, `USDT` | `0x0000000000000000000000000000000000000000` |
+| **Bitcoin** *(SegWit)* | `BTC` | `bc1q00000000000000000000000000000000000000` |
+| **Solana** | `SOL`, `USDC` | `11111111111111111111111111111111` |
+| **Monero** | `XMR` | `40000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000` |
+
+> **Tip:** The EVM address is identical across all listed Layer-2 networks. Using **Base**, **Arbitrum**, or **Polygon** is recommended for near-zero gas fees.
+
+</details>
