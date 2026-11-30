@@ -310,12 +310,14 @@ If you find this project useful, you can support its development via cryptocurre
 
 | Network | Supported Assets | Deposit Address |
 | :--- | :--- | :--- |
-| **BNB Smart Chain (`BEP20`)** | `USDT`, `USDC`, `BNB` | `0x0000000000000000000000000000000000000000` |
-| **EVM Layer-2 & Mainnet** *(Arbitrum One, Base, Polygon, Ethereum)* | `ETH`, `USDC`, `USDT` | `0x0000000000000000000000000000000000000000` |
-| **Solana (`SOL`)** | `SOL`, `USDC`, `USDT` | `11111111111111111111111111111111` |
-| **Tron (`TRC20`)** | `USDT` | `T000000000000000000000000000000000` |
-| **Bitcoin (`BTC`)** | `BTC` | `bc1q00000000000000000000000000000000000000` |
+| **BNB Smart Chain (`BEP20`)** | `USDT`, `USDC`, `ETH`, `SOL`, `BNB` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
+| **Arbitrum One** | `ETH`, `USDC` *(Native)*, `USDT` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
+| **Base** | `ETH`, `USDC` *(Native)* | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
+| **Polygon (`PoS`)** | `USDC` *(Native)*, `USDT` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
+| **Ethereum (`ERC20`)** | `ETH`, `USDC`, `USDT` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
+| **Solana (`SOL`)** | `SOL` | `FZRXHT9BM8Hn734xBqLQFFpd6uRutQRM8BYVYd9dnxA5` |
+| **Tron (`TRC20`)** | `USDT`, `TRX` | `TE1fbXFgZBHFgf3xYSGThU2KpoPCyDjRxM` |
 
-> **Important:** Please send **only** the listed assets over the exact networks specified above. Transfers sent via unsupported networks or unlisted tokens cannot be credited.
+> **Important:** Please send **only** the listed assets over the exact networks specified above (e.g., native USDC rather than bridged USDC.e). Transfers sent via unsupported networks or unlisted contracts cannot be credited.
 
 </details>
