@@ -308,13 +308,14 @@ If you find this project useful, you can support its development via cryptocurre
 <summary><b>Show Crypto Wallet Addresses</b></summary>
 <br>
 
-| Network / Coin | Supported Assets | Wallet Address |
+| Network | Supported Assets | Deposit Address |
 | :--- | :--- | :--- |
-| **EVM Networks** *(Base, Arbitrum, Optimism, Polygon, Ethereum)* | `ETH`, `USDC`, `USDT` | `0x0000000000000000000000000000000000000000` |
-| **Bitcoin** *(SegWit)* | `BTC` | `bc1q00000000000000000000000000000000000000` |
-| **Solana** | `SOL`, `USDC` | `11111111111111111111111111111111` |
-| **Monero** | `XMR` | `40000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000` |
+| **BNB Smart Chain (`BEP20`)** | `USDT`, `USDC`, `BNB` | `0x0000000000000000000000000000000000000000` |
+| **EVM Layer-2 & Mainnet** *(Arbitrum One, Base, Polygon, Ethereum)* | `ETH`, `USDC`, `USDT` | `0x0000000000000000000000000000000000000000` |
+| **Solana (`SOL`)** | `SOL`, `USDC`, `USDT` | `11111111111111111111111111111111` |
+| **Tron (`TRC20`)** | `USDT` | `T000000000000000000000000000000000` |
+| **Bitcoin (`BTC`)** | `BTC` | `bc1q00000000000000000000000000000000000000` |
 
-> **Tip:** The EVM address is identical across all listed Layer-2 networks. Using **Base**, **Arbitrum**, or **Polygon** is recommended for near-zero gas fees.
+> **Important:** Please send **only** the listed assets over the exact networks specified above. Transfers sent via unsupported networks or unlisted tokens cannot be credited.
 
 </details>
