@@ -1,4 +1,5 @@
 # install_actpfix_task.ps1
+# Version: 0.1.0
 # Installs actpfix_pawnio.ps1 into %ProgramData%\actpfix and registers it
 # to run at startup, logon, and wake from Sleep/Hibernate.
 # Works with Windows PowerShell 5.1 AND PowerShell 7+.
@@ -16,7 +17,9 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ScriptVersion = "0.1.0"
 $taskName = "ACTPFix (PawnIO)"
+Write-Output ("ACTPFix Installer v" + $ScriptVersion)
 
 # No spaces in the path - spaces break cd / Task Scheduler argument parsing.
 $installDir = Join-Path $env:ProgramData "actpfix"

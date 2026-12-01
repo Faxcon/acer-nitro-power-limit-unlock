@@ -1,4 +1,5 @@
 # actpfix_pawnio.ps1 - Quanta EC RAM 0x6D (ACTP / 0x056D / 0xFE70856D) <- 0x07 (180W)
+# Version: 0.1.0
 # Compatible with Windows PowerShell 5.1 AND PowerShell 7+.
 # Run in an elevated shell:
 #   powershell.exe -ExecutionPolicy Bypass -File .\actpfix_pawnio.ps1
@@ -16,6 +17,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ScriptVersion = "0.1.0"
 
 $dir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $blob = Join-Path $dir "LpcACPIEC.bin"
@@ -28,7 +30,8 @@ function Write-Log([string]$m) {
 
 if ($env:ACTPFIX_DELAY) { $DelaySeconds = [int]$env:ACTPFIX_DELAY }
 
-Write-Log ("START: user=" + $env:USERNAME + ", ps=" + $PSVersionTable.PSVersion + ", delay=" + $DelaySeconds + "s, target=0x" + ("{0:X2}" -f $TargetValue))
+Write-Output ("ACTPFix v" + $ScriptVersion)
+Write-Log ("START v" + $ScriptVersion + ": user=" + $env:USERNAME + ", ps=" + $PSVersionTable.PSVersion + ", delay=" + $DelaySeconds + "s, target=0x" + ("{0:X2}" -f $TargetValue))
 
 $handle = [IntPtr]::Zero
 $mutex  = $null

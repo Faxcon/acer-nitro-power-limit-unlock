@@ -1,4 +1,5 @@
 # projecthookfix_pawnio.ps1 - Compal EC RAM 0x04 <- 0x0A (230W) via PawnIO + signed LpcACPIEC module
+# Version: 0.1.0
 # Compatible with Windows PowerShell 5.1 AND PowerShell 7+.
 # Run in an elevated shell:
 #   powershell.exe -ExecutionPolicy Bypass -File .\projecthookfix_pawnio.ps1
@@ -21,6 +22,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ScriptVersion = "0.1.0"
 
 $dir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $blob = Join-Path $dir "LpcACPIEC.bin"
@@ -38,7 +40,8 @@ if ($DelaySeconds -lt 0) {
     else { $DelaySeconds = 0 }
 }
 
-Write-Log ("START: user=" + $env:USERNAME + ", ps=" + $PSVersionTable.PSVersion + ", delay=" + $DelaySeconds + "s, target=0x" + ("{0:X2}" -f $TargetValue) + ", readOnly=" + $ReadOnly)
+Write-Output ("ProjectHookFix v" + $ScriptVersion)
+Write-Log ("START v" + $ScriptVersion + ": user=" + $env:USERNAME + ", ps=" + $PSVersionTable.PSVersion + ", delay=" + $DelaySeconds + "s, target=0x" + ("{0:X2}" -f $TargetValue) + ", readOnly=" + $ReadOnly)
 
 $handle = [IntPtr]::Zero
 $mutex  = $null

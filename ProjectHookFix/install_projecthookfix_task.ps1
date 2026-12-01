@@ -1,4 +1,5 @@
 # install_projecthookfix_task.ps1
+# Version: 0.1.0
 # Registers projecthookfix_pawnio.ps1 to run at startup, logon, and wake from Sleep/Hibernate.
 # Works with Windows PowerShell 5.1 AND PowerShell 7+.
 #
@@ -7,7 +8,9 @@
 #   pwsh           -ExecutionPolicy Bypass -File .\install_projecthookfix_task.ps1
 
 $ErrorActionPreference = "Stop"
+$ScriptVersion = "0.1.0"
 $taskName = "ProjectHookFix (PawnIO)"
+Write-Output ("ProjectHookFix Installer v" + $ScriptVersion)
 
 # No spaces in the path - spaces break cd / Task Scheduler argument parsing.
 $installDir = Join-Path $env:ProgramData "projecthookfix"
