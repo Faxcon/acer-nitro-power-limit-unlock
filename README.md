@@ -43,8 +43,8 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
 ### 2.1. `ProjectHookFix` (Compal Platforms — EC RAM `0x04`)
 - **How the Limit Is Implemented:**  
   On AMD Compal models (`ANV16-41`, `ANV16-42`, `ANV16-61`), the UEFI DXE driver **`ProjectHookDxe`** writes a hardcoded **`0x06`** (~135 W limit) to `0xFC7E0804` (**EC RAM offset `0x04`**) on every boot (`mov dl, 6; mov cl, 4`). *(In `ANV16-41` BIOS `1.04`, it wrote `0x0A`.)*
-- **How We Bypass It:**  
-  `ProjectHookFix/projecthookfix_pawnio.ps1` acquires the `\BaseNamedObjects\Access_EC` mutex and executes the ACPI EC write sequence (`0x66 <- 0x81`, `0x62 <- 0x04`, `0x62 <- 0x0A`), then reads back `0x04` via command `0x80` to verify `0x0A`. This immediately removes the 135 W input limit until the next reboot/EC reset.
+- **How We Bypass It (and Where It Fails):**  
+  `ProjectHookFix/projecthookfix_pawnio.ps1` acquires the `\BaseNamedObjects\Access_EC` mutex and executes the ACPI EC write sequence (`0x66 <- 0x81`, `0x62 <- 0x04`, `0x62 <- 0x0A`), then reads back `0x04` via command `0x80` to verify `0x0A`. On **`ANV16-41`**, the EC dynamically scales both `0xF668/0xF669` and the Charger IC input current limit, removing the 135 W cap until the next reboot/EC reset. On **`ANV16-42` / `ANV16-61` (`KH62H` / `KH62K`)**, however, EC Flash ROM locks prevent Windows software from unlocking >135 W wall power (see [Section 2.3](#23-exceptions--special-cases)).
 
 ### 2.2. `ACTPFix` (Quanta 8051 EC Platforms — `ACTP` / EC RAM `0x6D`)
 - **How the Limit Is Implemented:**  
@@ -59,6 +59,17 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
   2. Writes **`0x07` (`180 W`)** by default (or **`0x08` (`230 W`)** with `-TargetValue 0x08`) and reads back to confirm.
 
 ### 2.3. Exceptions & Special Cases
+- **`ANV16-42` / `ANV16-61` (`KH62H` V1.11 & V1.15, `KH62K` V1.15) — Why Battery Drain Cannot Be Fixed via Software on Windows:**  
+  Although `ProjectHookDxe` still writes `0x04 = 0x06` at boot and `EC[0xED35:0xED36]` scales the CPU PPT table for `0x08` (180 W) / `0x0A` (230 W), **changing `0x04` on Windows does not unlock >135 W wall power and actually worsens battery drain** for four verified reasons:
+  1. **Charger IC `IIN_HOST` (`0x3F`) Table Is Locked to 135 W in EC Flash ROM:**  
+     In `KH62H` (both `V1.11` and `V1.15`) and `KH62K` (`V1.15`), the 6-byte Charger IC `IIN_HOST` lookup table at EC `0x8682..0x8707` only enables `idx 4` (`tag = 0x26` = `0x20 + ADAP 0x06`, `0x1940 = 6464 mA` ≈ 135 W). The `180 W` (`0x21C0`), `230 W` (`0x2B40`), `280 W` (`0x3480`), and `330 W` (`0x3E00`) rows (`idx 5..8` and `13..16`) have their tag bytes patched to **`0xFF` (disabled)**. When `0x04` is set to `0x08`, `0x09`, or `0x0A`, the EC matcher (`0x146bd..0x146dd`) finds no valid tag and drops into its low-current fallback (`0x146e1`). On live hardware (`Ryzen 7 260 + RTX 5060`, 230 W charger), writing `0x08` raised CPU PPT but **cut AC wall draw in half (~55–60 W)**, dropped idle charging from ~38–40 W to 18–25 W, and spiked battery discharge to **-63.6 W (-4.43 A)** under ~95 W GPU load.
+  2. **Hardcoded `0xF668 / 0xF669` Threshold:**  
+     EC code (`KH62H` `0x195a1` / `KH62K` `0x182bb61`) reads `EC[0xF404]`, discards it, and unconditionally overwrites `EC[0xF668] = 0x35 (53)` and `EC[0xF669] = 0x2D (45)` on every loop iteration.
+  3. **All Bypass Doors Are Hardware-Isolated from Windows (`PawnIO` & `RWEverything`):**  
+     The `0x8682` table tags are read directly from read-only EC Flash ROM (`movc a, @a+dptr` at `0x1645b`). Live RWEverything & PawnIO probing confirmed that the `ERIB/ERBD` indirect bridge (`0x5D/0x5E/0x5F`) is closed (`EC[0xF6BC] = 0x00`), Super I/O ports (`0x2E/0x2F`, `0x4E/0x4F`) return `0x00`, and physical MMIO (`H2RAM`) only exposes `0xFC7E0800..0xFC7E09FF` (`EC[0xF400..0xF5FF]`) and `0xFC7E0C00..0xFC7E0DFF` — the `0xF6xx/0xF7xx` blocks (`0xF668`, `0xF79E:F79F`, `0xED35`) return `0xFF`. The Charger IC sits on the EC's internal I2C/SMBus and is continuously rewritten by the EC loop (`0x1466a..0x148c0`), while USB-C PD is capped at standard PD (65–100 W) and does not combine with barrel AC power.
+  4. **No Safe Software BIOS Flash Bypass:**  
+     Official BIOS capsules are PKCS#7 RSA-signed (`$_IFLASH_BIOSCR2`), and the EC firmware region (`SPI 0x01CCC000`, `0x28000` bytes) has its SHA-256 verified in Insyde's `HFDM` integrity manifest (`SPI 0x1f69ad8`), meaning software BIOS modification is blocked and SPI-level tampering carries brick risk.  
+     *Practical recommendation:* Keep `0x04 = 0x06` (**135 W stock**) on `ANV16-42` / `ANV16-61` and manage CPU PPT (`UXTU` / Curve Optimizer) + GPU undervolt (`MSI Afterburner`) to stay within the 135 W wall budget without battery drain.
 - **`ANV16-A31` (`ZKPf` / `ZKP2f`):** Uses `ITE51300` EC and `A01ODMDxeDriver` already writes **`ACTP = 0x07` (`180 W`)** out of the box—no 135 W lock exists.
 - **`ANV16S-71` (`BALTIKA_L151`):** Intel Compal platform with no DXE lock; EC registers `0xEC07` and `0xF668/0xF669` scale dynamically from 65 W to 330 W based on adapter ID (`0xF404`), falling back to 135 W only for unrecognized adapters.
 - **`ANV16-71` (`COMPAL_JH63T`):** Intel Compal platform with no DXE lock or `ACTP`; while EC `0xEC17` supports 65–330 W, `0xF668/0xF669` is hardcoded to `0x35/0x2D` (~135 W threshold) regardless of adapter ID. Existing `ProjectHookFix` / `ACTPFix` scripts do **not** apply to this model.
@@ -70,8 +81,8 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
 | Model / Variant | Platform & ODM | Analyzed BIOS File / Version | Power Limit Mechanism | Applicable Fix | Live Test Status |
 |---|---|---|---|---|---|
 | **ANV16-41** | AMD (Phoenix Zen4) / Compal | `anv16-41_1.05_bios.bin` (`V1.05 $JH6FH`) | `ProjectHookDxe`: EC `0x04 = 0x06` (**135 W**) | **`ProjectHookFix`** (`0x04 <- 0x0A`) | **✅ Live-tested (Working)** |
-| **ANV16-42** | AMD (Zen4 / Zen5) / Compal | `KH62H.bin`, `KH62K.bin` (`V1.15`) | `ProjectHookDxe`: EC `0x04 = 0x06` (**135 W**) | **`ProjectHookFix`** (`0x04 <- 0x0A`) | **❌ Live test failed** *(Reported ineffective — under investigation)* |
-| **ANV16-61** | AMD (Zen4 / Zen5) / Compal | `KH62H.bin`, `KH62K.bin` (`V1.15`, twin) | `ProjectHookDxe`: EC `0x04 = 0x06` (**135 W**) | **`ProjectHookFix`** (`0x04 <- 0x0A`) | ⏳ Not live-tested yet *(Statically identical — expected to work)* |
+| **ANV16-42** | AMD (Zen4 / Zen5) / Compal | `KH62H.bin` (`V1.11`, `V1.15`), `KH62K.bin` (`V1.15`) | `ProjectHookDxe` `0x04 = 0x06` + EC `0x8682` Charger `IIN_HOST` `>135 W` tags disabled (`0xFF`) & `0xF668/69` hardcoded `53/45` | **Not supported** *(Cannot be changed in Windows software)* | **❌ Not fixable in Windows software** *(Live-tested: `0x08/0x0A` drops AC draw to ~60 W & triggers -63.6 W drain; `0xF6xx/F7xx` blocked in MMIO & EC Flash ROM locked)* |
+| **ANV16-61** | AMD (Zen4 / Zen5) / Compal | `KH62H.bin`, `KH62K.bin` (`V1.15`, twin) | Same as `ANV16-42`: Charger `IIN_HOST` `>135 W` tags `0xFF` in EC Flash ROM & `0xF668/69` hardcoded `53/45` | **Not supported** *(Cannot be changed in Windows software)* | **❌ Not fixable in Windows software** *(Statically identical to `ANV16-42`)* |
 | **ANV15-41** | AMD (Rembrandt Zen3+) / Quanta | `ZYT.fd` (`V1.52 $ZYT1`, EC `ZYT $1.11`) | `A01ODMDxe` + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | **✅ Live-tested (RWEverything + PawnIO, Working)** |
 | **ANV15-42** | AMD (Phoenix Zen4) / Quanta | `ZYTA.fd` (`V1.26 $ZYTA`, EC `ZYTA $1.07`) | `A01ODMDxe` + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | ⏳ Not live-tested yet *(Statically compatible — expected to work)* |
 | **ANV15-A31** | AMD (Rembrandt Zen3+) / Quanta | `ZKB.fd` (`V1.05 $ZKB`, EC `ZKB $1.05`) | `A01ODMDxe` + SMM + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | ⏳ Not live-tested yet *(Statically compatible — expected to work)* |
@@ -103,8 +114,7 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
 Targets Compal models with the `ProjectHookDxe` lock (`EC RAM 0x04 <- 0x0A`).
 
 - **Verified Working (Live-Tested):** `ANV16-41` (AMD)
-- **Expected to Work (Statically Identical):** `ANV16-61` (AMD)
-- **Reported Not Working (Live Test Failed):** `ANV16-42` (AMD) *(under investigation)*
+- **Not Supported (Windows Software Unlock Impossible):** `ANV16-42` (AMD), `ANV16-61` (AMD) *(EC Flash ROM locks Charger `IIN_HOST` >135 W entries to `0xFF`; do **not** write `0x08`/`0x0A` as it drops AC input power to ~60 W — see [Section 2.3](#23-exceptions--special-cases))*
 
 #### Install
 
