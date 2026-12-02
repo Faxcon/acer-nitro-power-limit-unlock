@@ -1,9 +1,14 @@
 # Acer Nitro V15 / V16 / V16S — BIOS & EC Power Limit Unlock Guide
 
+[![Version](https://img.shields.io/badge/version-0.2.0-blue?style=flat-square)](https://github.com/Faxcon/acer-nitro-power-limit-unlock/releases)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-green?style=flat-square)](#7-license)
+[![Buy Me a Coffee](https://img.shields.io/badge/Donate-Buy%20Me%20a%20Coffee%20%E2%98%95-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black)](#donate)
+
 A comprehensive technical guide covering the root causes of the **~135 W input power limit** and **Hybrid Power battery drain** observed across Acer Nitro V15, V16, and V16S laptops, along with safe runtime unlock solutions, a full BIOS/model compatibility matrix, and setup instructions.
 
 > [!IMPORTANT]
-> The tools in this repository **do not modify or flash your BIOS**. They update a single Embedded Controller (EC) RAM register at runtime over standard ACPI EC I/O ports (`0x62` / `0x66`)—using the official signed **PawnIO** driver (`LpcACPIEC.bin`) on Windows *(Linux support is planned for the future)*. On Windows, a Scheduled Task re-applies the change automatically at boot, logon, and wake from Sleep/Hibernate, and can be completely uninstalled with a single command.
+> The tools in this repository **do not modify or flash your BIOS**. They adjust Embedded Controller (EC) or Charger IC power-limit registers at runtime over standard ACPI EC I/O ports (`0x62` / `0x66`) using the official signed **PawnIO** driver (`LpcACPIEC.bin`) on Windows—keeping Windows **Core Isolation (Memory Integrity) ON** *(Linux support is planned for the future)*. Scheduled Tasks re-apply or maintain the configuration automatically at boot, logon, and wake from Sleep/Hibernate, and every package can be completely uninstalled with a single command.
 
 ---
 
@@ -14,8 +19,8 @@ A comprehensive technical guide covering the root causes of the **~135 W input p
 3. [Device & BIOS Variant Compatibility Matrix](#3-device--bios-variant-compatibility-matrix)
 4. [Windows Installation & Management (PowerShell + PawnIO)](#4-windows-installation--management-powershell--pawnio)
 5. [Important Warnings & Disclaimer](#5-important-warnings--disclaimer)
-6. [License](#6-license)
-7. [Donate](#donate)
+6. [☕ Donate](#donate)
+7. [License](#7-license)
 
 ---
 
@@ -34,17 +39,19 @@ On many Acer Nitro V15, V16, and V16S laptops, total wall/adapter power delivery
 
 ## 2. Technical Root Causes & How the Solutions Work
 
-Static reverse-engineering of UEFI DXE, SMM, ACPI, and EC firmware across 14 Acer Nitro BIOS builds revealed that Acer uses two different ODM platforms—**Compal** and **Quanta**—even within the same model series. Because each ODM implements the 135 W cap differently, there are two separate fix packages:
+Static reverse-engineering of UEFI DXE, SMM, ACPI, and EC firmware across Acer Nitro BIOS builds revealed that Acer uses two different ODM platforms—**Compal** and **Quanta**—even within the same model series, and that newer Compal EC firmware (`KH62H`/`KH62K`) locks its internal adapter table in EC Flash ROM. Consequently, there are **three** separate fix packages:
 
 ### Why Not Patch & Flash the BIOS?
-Directly modifying UEFI DXE modules (`ProjectHookDxe` or `A01ODMDxeDriver`) and flashing a custom BIOS image triggers **AMD PSP** or **Intel Boot Guard** signature verification failures, which can prevent the laptop from booting (**brick risk**).  
+Directly modifying UEFI DXE modules (`ProjectHookDxe` or `A01ODMDxeDriver`) or the EC firmware region (`HFDM`-verified SHA-256 + PKCS#7 RSA-signed capsules) triggers **AMD PSP**, **Intel Boot Guard**, or Insyde Secure Flash verification failures, which block flashing or prevent the laptop from booting (**brick risk**).  
 Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)** and its official signed **`LpcACPIEC.bin`** module to safely access ACPI EC ports (`0x62` Data / `0x66` Command-Status) at runtime. No firmware is overwritten on the SPI flash chip.
 
-### 2.1. `ProjectHookFix` (Compal Platforms — EC RAM `0x04`)
+### 2.1. `ProjectHookFix` (Compal `ANV16-41` — EC RAM `0x04`)
 - **How the Limit Is Implemented:**  
   On AMD Compal models (`ANV16-41`, `ANV16-42`, `ANV16-61`), the UEFI DXE driver **`ProjectHookDxe`** writes a hardcoded **`0x06`** (~135 W limit) to `0xFC7E0804` (**EC RAM offset `0x04`**) on every boot (`mov dl, 6; mov cl, 4`). *(In `ANV16-41` BIOS `1.04`, it wrote `0x0A`.)*
-- **How We Bypass It (and Where It Fails):**  
-  `ProjectHookFix/projecthookfix_pawnio.ps1` acquires the `\BaseNamedObjects\Access_EC` mutex and executes the ACPI EC write sequence (`0x66 <- 0x81`, `0x62 <- 0x04`, `0x62 <- 0x0A`), then reads back `0x04` via command `0x80` to verify `0x0A`. On **`ANV16-41`**, the EC dynamically scales both `0xF668/0xF669` and the Charger IC input current limit, removing the 135 W cap until the next reboot/EC reset. On **`ANV16-42` / `ANV16-61` (`KH62H` / `KH62K`)**, however, EC Flash ROM locks prevent Windows software from unlocking >135 W wall power (see [Section 2.3](#23-exceptions--special-cases)).
+- **How We Bypass It (and Why `ANV16-42` / `ANV16-61` Need `SmbusIinFix` Instead):**  
+  `ProjectHookFix/projecthookfix_pawnio.ps1` acquires the `\BaseNamedObjects\Access_EC` mutex and executes the ACPI EC write sequence (`0x66 <- 0x81`, `0x62 <- 0x04`, `0x62 <- 0x0A`), then reads back `0x04` via command `0x80` to verify `0x0A`.
+  - On **`ANV16-41`**, the EC dynamically scales `0xF668/0xF669` and the Charger IC input current limit, removing the 135 W cap until the next reboot/EC reset.
+  - On **`ANV16-42` / `ANV16-61` (`KH62H` / `KH62K`)**, changing `EC[0x04]` to `0x08`/`0x0A` **must NOT be used** because EC Flash ROM locks drop AC draw to ~60 W fallback (`-63.6 W` battery drain). Instead, leave `EC[0x04] = 0x06` and use **`SmbusIinFix`** (see [Section 2.3](#23-smbusiinfix-compal-anv16-42--anv16-61--ec-smbus-smpr)).
 
 ### 2.2. `ACTPFix` (Quanta 8051 EC Platforms — `ACTP` / EC RAM `0x6D`)
 - **How the Limit Is Implemented:**  
@@ -58,18 +65,22 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
   1. Reads `EC RAM 0x6D` first as a safety check (aborts unless `Before` is `0x02` or already at target, unless `-Force` is passed).
   2. Writes **`0x07` (`180 W`)** by default (or **`0x08` (`230 W`)** with `-TargetValue 0x08`) and reads back to confirm.
 
-### 2.3. Exceptions & Special Cases
-- **`ANV16-42` / `ANV16-61` (`KH62H` V1.11 & V1.15, `KH62K` V1.15) — Why Battery Drain Cannot Be Fixed via Software on Windows:**  
-  Although `ProjectHookDxe` still writes `0x04 = 0x06` at boot and `EC[0xED35:0xED36]` scales the CPU PPT table for `0x08` (180 W) / `0x0A` (230 W), **changing `0x04` on Windows does not unlock >135 W wall power and actually worsens battery drain** for four verified reasons:
-  1. **Charger IC `IIN_HOST` (`0x3F`) Table Is Locked to 135 W in EC Flash ROM:**  
-     In `KH62H` (both `V1.11` and `V1.15`) and `KH62K` (`V1.15`), the 6-byte Charger IC `IIN_HOST` lookup table at EC `0x8682..0x8707` only enables `idx 4` (`tag = 0x26` = `0x20 + ADAP 0x06`, `0x1940 = 6464 mA` ≈ 135 W). The `180 W` (`0x21C0`), `230 W` (`0x2B40`), `280 W` (`0x3480`), and `330 W` (`0x3E00`) rows (`idx 5..8` and `13..16`) have their tag bytes patched to **`0xFF` (disabled)**. When `0x04` is set to `0x08`, `0x09`, or `0x0A`, the EC matcher (`0x146bd..0x146dd`) finds no valid tag and drops into its low-current fallback (`0x146e1`). On live hardware (`Ryzen 7 260 + RTX 5060`, 230 W charger), writing `0x08` raised CPU PPT but **cut AC wall draw in half (~55–60 W)**, dropped idle charging from ~38–40 W to 18–25 W, and spiked battery discharge to **-63.6 W (-4.43 A)** under ~95 W GPU load.
-  2. **Hardcoded `0xF668 / 0xF669` Threshold:**  
-     EC code (`KH62H` `0x195a1` / `KH62K` `0x182bb61`) reads `EC[0xF404]`, discards it, and unconditionally overwrites `EC[0xF668] = 0x35 (53)` and `EC[0xF669] = 0x2D (45)` on every loop iteration.
-  3. **All Bypass Doors Are Hardware-Isolated from Windows (`PawnIO` & `RWEverything`):**  
-     The `0x8682` table tags are read directly from read-only EC Flash ROM (`movc a, @a+dptr` at `0x1645b`). Live RWEverything & PawnIO probing confirmed that the `ERIB/ERBD` indirect bridge (`0x5D/0x5E/0x5F`) is closed (`EC[0xF6BC] = 0x00`), Super I/O ports (`0x2E/0x2F`, `0x4E/0x4F`) return `0x00`, and physical MMIO (`H2RAM`) only exposes `0xFC7E0800..0xFC7E09FF` (`EC[0xF400..0xF5FF]`) and `0xFC7E0C00..0xFC7E0DFF` — the `0xF6xx/0xF7xx` blocks (`0xF668`, `0xF79E:F79F`, `0xED35`) return `0xFF`. The Charger IC sits on the EC's internal I2C/SMBus and is continuously rewritten by the EC loop (`0x1466a..0x148c0`), while USB-C PD is capped at standard PD (65–100 W) and does not combine with barrel AC power.
-  4. **No Safe Software BIOS Flash Bypass:**  
-     Official BIOS capsules are PKCS#7 RSA-signed (`$_IFLASH_BIOSCR2`), and the EC firmware region (`SPI 0x01CCC000`, `0x28000` bytes) has its SHA-256 verified in Insyde's `HFDM` integrity manifest (`SPI 0x1f69ad8`), meaning software BIOS modification is blocked and SPI-level tampering carries brick risk.  
-     *Practical recommendation:* Keep `0x04 = 0x06` (**135 W stock**) on `ANV16-42` / `ANV16-61` and manage CPU PPT (`UXTU` / Curve Optimizer) + GPU undervolt (`MSI Afterburner`) to stay within the 135 W wall budget without battery drain.
+### 2.3. `SmbusIinFix` (Compal `ANV16-42` / `ANV16-61` — EC SMBus `SMPR`)
+- **Why `ProjectHookFix` Failed on `ANV16-42` / `ANV16-61` (`KH62H` V1.11 & V1.15, `KH62K` V1.15):**  
+  1. **EC Flash ROM Locks (`0x8682..0x8707`):** In `KH62H` (both `V1.11` and `V1.15`) and `KH62K` (`V1.15`), the `IIN_HOST` lookup table only enables the `135 W` row (`idx 4`, `tag = 0x26`), while all `180–330 W` rows (`idx 5..8`, `13..16`) have their tag bytes patched to **`0xFF` (disabled)**. Setting `EC[0x04]` to `0x08`/`0x0A` causes a table miss and drops AC wall input to **~55–60 W** (`-63.6 W` battery drain on live `Ryzen 7 260 + RTX 5060` hardware).
+  2. **Hardcoded Thresholds & Isolated MMIO/Bridges:** `0xF668/0xF669` is unconditionally overwritten with `0x35/0x2D` (`53/45`), the `ERIB/ERBD` indirect bridge (`0xD0`/`0xA1`) returns `0x00`, and `H2RAM` MMIO blocks `0xF6xx/0xF7xx` return `0xFF`. Downgrading BIOS from `V1.15` to `V1.11` has no effect because the `0x8682` table and charger loop are identical.
+- **How `SmbusIinFix` Solves It (EC ACPI SMBus Mailbox `SMPR` -> TI `BQ24780S` `0x3F`):**  
+  Although direct EC Flash/MMIO regions are locked, the EC's ACPI SMBus mailbox (**`SMPR` `EC[0xF460..0xF488]`**, commands `0x08` WriteWord / `0x09` ReadWord) works over **PawnIO + `LpcACPIEC.bin`**:
+  - **Verified Hardware & `5 mΩ` Shunt Scaling:** On SMBus channel `0`, slave `0x12`, the Charger IC reports `0xFE = 0x0040` (**Texas Instruments**) and `0xFF = 0x0038` (**`BQ24780S` / `BQ2478x`**). Because `KH62H` (`0x1483d`, `EC[0xF7FC] = 0x05`) scales table values by `0.5×` and the board uses `Rac = 5 mΩ`, **effective input current = `2 × register value`**:
+    - `0x0CC0` (`3264 × 2 = 6528 mA`, ~130–135 W stock)
+    - **`0x1000`** (`4096 × 2 = 8192 mA`, ~160–165 W — **`160W` default profile**)
+    - **`0x1100`** (`4352 × 2 = 8704 mA`, ~175–180 W — **`180W` optional profile**)
+  - **Adaptive Watchdog Loop:** Because the EC charger loop (`0x145d6..0x148c5`) resets `0x3F` back to `0x0CC0` every ~4–5 seconds, **`SmbusIinFix`** leaves `EC[0x04]` at stock `0x06` and runs a `SYSTEM` daemon (`SmbusIinFix/smbus_iin_daemon.ps1`) with fail-safe hardware ID verification:
+    - **Active (Barrel AC `EC[0x04] == 0x06`):** Polls every **`75 ms`** (average recovery <38 ms, releasing `Global\Access_EC` between ticks so HWiNFO64 and NitroSense run smoothly).
+    - **Standby (Battery / USB-C PD):** Switches to **`1500 ms` OS-only check** (`GetSystemPowerStatus`) with **zero SMBus traffic**, and automatically resumes when barrel AC is reconnected or after Sleep/Hibernation/Modern Standby resume.
+  - **Hardware Coverage:** Live testing on `ANV16-42` (`KH62H`) confirmed that holding `IIN_HOST` at `0x1000` with `EC[0x04] = 0x06` stops Turbo Mode battery drain *(the persistent `SmbusIinFix` service wrapper itself awaits end-to-end live service testing)*. Both `ANV16-42` and `ANV16-61` packages contain byte-identical **`KH62H.bin`** (Phoenix/Hawk) and **`KH62K.bin`** (Strix/Krackan) images (`KH62H`/`KH62K` distinguish SoC revision, not chassis). Static disassembly of `KH62K.bin` (`EC @0x1812370`) confirms identical `0x8682`, `82 3f 00 05`, and `SMPR` routines (only 5 call-offset bytes shifted), so **`KH62K` is statically compatible with `SmbusIinFix`** (awaiting live `0xFE/0xFF` and `5 mΩ` confirmation).
+
+### 2.4. Exceptions & Special Cases
 - **`ANV16-A31` (`ZKPf` / `ZKP2f`):** Uses `ITE51300` EC and `A01ODMDxeDriver` already writes **`ACTP = 0x07` (`180 W`)** out of the box—no 135 W lock exists.
 - **`ANV16S-71` (`BALTIKA_L151`):** Intel Compal platform with no DXE lock; EC registers `0xEC07` and `0xF668/0xF669` scale dynamically from 65 W to 330 W based on adapter ID (`0xF404`), falling back to 135 W only for unrecognized adapters.
 - **`ANV16-71` (`COMPAL_JH63T`):** Intel Compal platform with no DXE lock or `ACTP`; while EC `0xEC17` supports 65–330 W, `0xF668/0xF669` is hardcoded to `0x35/0x2D` (~135 W threshold) regardless of adapter ID. Existing `ProjectHookFix` / `ACTPFix` scripts do **not** apply to this model.
@@ -81,8 +92,8 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
 | Model / Variant | Platform & ODM | Analyzed BIOS File / Version | Power Limit Mechanism | Applicable Fix | Live Test Status |
 |---|---|---|---|---|---|
 | **ANV16-41** | AMD (Phoenix Zen4) / Compal | `anv16-41_1.05_bios.bin` (`V1.05 $JH6FH`) | `ProjectHookDxe`: EC `0x04 = 0x06` (**135 W**) | **`ProjectHookFix`** (`0x04 <- 0x0A`) | **✅ Live-tested (Working)** |
-| **ANV16-42** | AMD (Zen4 / Zen5) / Compal | `KH62H.bin` (`V1.11`, `V1.15`), `KH62K.bin` (`V1.15`) | `ProjectHookDxe` `0x04 = 0x06` + EC `0x8682` Charger `IIN_HOST` `>135 W` tags disabled (`0xFF`) & `0xF668/69` hardcoded `53/45` | **Not supported** *(Cannot be changed in Windows software)* | **❌ Not fixable in Windows software** *(Live-tested: `0x08/0x0A` drops AC draw to ~60 W & triggers -63.6 W drain; `0xF6xx/F7xx` blocked in MMIO & EC Flash ROM locked)* |
-| **ANV16-61** | AMD (Zen4 / Zen5) / Compal | `KH62H.bin`, `KH62K.bin` (`V1.15`, twin) | Same as `ANV16-42`: Charger `IIN_HOST` `>135 W` tags `0xFF` in EC Flash ROM & `0xF668/69` hardcoded `53/45` | **Not supported** *(Cannot be changed in Windows software)* | **❌ Not fixable in Windows software** *(Statically identical to `ANV16-42`)* |
+| **ANV16-42 / ANV16-61 (`KH62H`)** | AMD (Phoenix-Hawk Zen4) / Compal | `KH62H.bin` (`V1.11`, `V1.15`, identical across 42/61) | `EC[0x04]=0x06`, EC ROM `0x8682` `>135 W` tags `0xFF`, EC resets BQ24780S `0x3F` to `0x0CC0` (~135 W @ `5 mΩ`) every ~4–5 s | **`SmbusIinFix`** (`SMPR` `0x3F <- 0x1000/0x1100`) *(Do NOT use `ProjectHookFix`)* | **✅ Live-verified mechanism** *(Turbo drain stopped on `ANV16-42` `0x06 + 0x1000`; `SmbusIinFix` service awaiting end-to-end live test)* |
+| **ANV16-42 / ANV16-61 (`KH62K`)** | AMD (Strix-Krackan Zen5) / Compal | `KH62K.bin` (`V1.15`, identical across 42/61) | Same `0x04 = 0x06` + `0x8682` / `82 3f 00 05` / `SMPR` architecture as `KH62H` | **`SmbusIinFix`** (`160W` / `180W`) *(Do NOT use `ProjectHookFix`)* | ⏳ Not live-tested yet *(Statically compatible with `SmbusIinFix` — awaiting live `0xFE/0xFF` & `5 mΩ` confirmation)* |
 | **ANV15-41** | AMD (Rembrandt Zen3+) / Quanta | `ZYT.fd` (`V1.52 $ZYT1`, EC `ZYT $1.11`) | `A01ODMDxe` + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | **✅ Live-tested (RWEverything + PawnIO, Working)** |
 | **ANV15-42** | AMD (Phoenix Zen4) / Quanta | `ZYTA.fd` (`V1.26 $ZYTA`, EC `ZYTA $1.07`) | `A01ODMDxe` + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | ⏳ Not live-tested yet *(Statically compatible — expected to work)* |
 | **ANV15-A31** | AMD (Rembrandt Zen3+) / Quanta | `ZKB.fd` (`V1.05 $ZKB`, EC `ZKB $1.05`) | `A01ODMDxe` + SMM + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | ⏳ Not live-tested yet *(Statically compatible — expected to work)* |
@@ -104,17 +115,17 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
 > 1. Open **PowerShell as Administrator** for all commands below.
 > 2. Install the official signed **PawnIO** driver from [https://pawnio.eu](https://pawnio.eu) before running either fix.
 > 3. **Option A (Recommended)** below downloads the latest scripts directly from [https://github.com/Faxcon/acer-nitro-power-limit-unlock](https://github.com/Faxcon/acer-nitro-power-limit-unlock) and installs the Scheduled Task automatically.
-> 4. **Option B (Manual / Offline):** If you downloaded or extracted the repository ZIP manually, replace `<EXTRACTED_PATH>` with your actual folder path (for example, `C:\Users\YourName\Downloads\acer-nitro-power-limit-unlock-main`). *Tip:* In File Explorer, right-click the `ProjectHookFix` or `ACTPFix` folder, select **Copy as path**, and run `cd "<pasted-path>"` in PowerShell.
+> 4. **Option B (Manual / Offline):** If you downloaded or extracted the repository ZIP manually, replace `<EXTRACTED_PATH>` with your actual folder path (for example, `C:\Users\YourName\Downloads\acer-nitro-power-limit-unlock-main`). *Tip:* In File Explorer, right-click the `ProjectHookFix`, `ACTPFix`, or `SmbusIinFix` folder, select **Copy as path**, and run `cd "<pasted-path>"` in PowerShell.
 > 5. Internet access is used on first run to automatically download the signed `LpcACPIEC.bin` module from `namazso/PawnIO.Modules` (for offline setups, place `LpcACPIEC.bin` or the release `.zip` inside the same fix folder before installing).
 
 ---
 
 ### 4.1. ProjectHookFix (`ProjectHookFix/`)
 
-Targets Compal models with the `ProjectHookDxe` lock (`EC RAM 0x04 <- 0x0A`).
+Targets Compal `ANV16-41` with the `ProjectHookDxe` lock (`EC RAM 0x04 <- 0x0A`).
 
 - **Verified Working (Live-Tested):** `ANV16-41` (AMD)
-- **Not Supported (Windows Software Unlock Impossible):** `ANV16-42` (AMD), `ANV16-61` (AMD) *(EC Flash ROM locks Charger `IIN_HOST` >135 W entries to `0xFF`; do **not** write `0x08`/`0x0A` as it drops AC input power to ~60 W — see [Section 2.3](#23-exceptions--special-cases))*
+- **Not Supported (Use `SmbusIinFix` Instead):** `ANV16-42` (AMD), `ANV16-61` (AMD) *(do **not** write `0x08`/`0x0A` on `KH62H`/`KH62K` as it drops AC input power to ~60 W — see [Section 2.3](#23-smbusiinfix-compal-anv16-42--anv16-61--ec-smbus-smpr) and [Section 4.3](#43-smbusiinfix-smbusiinfix))*
 
 #### Install
 
@@ -271,6 +282,82 @@ powershell.exe -NoProfile -Command "Remove-EventLog -Source 'ACTPFix' -ErrorActi
 
 ---
 
+### 4.3. SmbusIinFix (`SmbusIinFix/`)
+
+Targets Compal `ANV16-42` / `ANV16-61` (`KH62H` / `KH62K`) by keeping `EC[0x04]` at stock `0x06` and raising TI `BQ24780S` `IIN_HOST` (`0x3F`) via EC SMBus `SMPR`.
+
+- **Verified Mechanism (Live-Tested on `ANV16-42` `KH62H`):** `EC[0x04] = 0x06` + `IIN_HOST = 0x1000` (`160W`) stopped Turbo Mode battery drain *(persistent `SmbusIinFix` service wrapper awaits end-to-end live testing)*
+- **Statically Compatible:** `ANV16-42` (`KH62K`), `ANV16-61` (`KH62H` / `KH62K`)
+- **Power Profiles (`5 mΩ` shunt):** `160W` (`0x1000` / `8192 mA`, default) and `180W` (`0x1100` / `8704 mA`, optional). **Requires a 180 W or 230 W Acer barrel charger**—do not use with the stock 135 W charger.
+
+#### Install
+
+**Option A — Download from GitHub & Install in One Step (Recommended):**
+*(Automatically runs read-only hardware diagnostics, copies files to `C:\ProgramData\SmbusIinFix`, registers `SmbusIinFix_Watchdog`, and starts the `160W` daemon. Add `-Profile 180W` to `smbus_iin_ctl.ps1` if you want the 180 W profile.)*
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$zip  = "$env:TEMP\acer-nitro-unlock.zip"
+$dest = "$env:TEMP\acer-nitro-unlock"
+Invoke-WebRequest -Uri "https://github.com/Faxcon/acer-nitro-power-limit-unlock/archive/refs/heads/main.zip" -OutFile $zip -UseBasicParsing
+Expand-Archive -Path $zip -DestinationPath $dest -Force
+Push-Location "$dest\acer-nitro-power-limit-unlock-main\SmbusIinFix"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\smbus_iin_ctl.ps1 -Action Install
+Pop-Location
+Remove-Item $zip, $dest -Recurse -Force -ErrorAction SilentlyContinue
+```
+
+**Option B — From a Manually Downloaded / Extracted Folder (Diagnostic, Portable Test & Install):**
+Navigate to the `SmbusIinFix` folder inside wherever you extracted the files (replace `<EXTRACTED_PATH>` with your actual folder path):
+```powershell
+cd "<EXTRACTED_PATH>\SmbusIinFix"
+
+# 1. (Optional) Read-only hardware diagnostic check
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\smbus_iin_ctl.ps1 -Action Diagnostic
+
+# 2. (Optional) Portable live test without installing (press Ctrl+C to stop; EC restores 135 W within ~5s)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\smbus_iin_daemon.ps1
+
+# 3. Permanent install (default 160W profile; add -Profile 180W if desired)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\smbus_iin_ctl.ps1 -Action Install
+```
+
+#### Verify & Manage (`C:\ProgramData\SmbusIinFix`)
+Check service status, active profile, live hardware read, and recent log entries:
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\SmbusIinFix\smbus_iin_ctl.ps1" -Action Status
+Get-Content "C:\ProgramData\SmbusIinFix\smbus_iin_daemon.log" -Tail 20
+```
+
+Switch power profile dynamically (hot-reloads within ~2 seconds, no reboot needed):
+```powershell
+# Switch to 180W (0x1100 / 8704 mA effective)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\SmbusIinFix\smbus_iin_ctl.ps1" -Action SetProfile -Profile 180W
+
+# Switch back to default 160W (0x1000 / 8192 mA effective)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\SmbusIinFix\smbus_iin_ctl.ps1" -Action SetProfile -Profile 160W
+```
+
+Start / Stop loop manually or Disable / Re-enable auto-start task (`SmbusIinFix_Watchdog`):
+```powershell
+# Stop / Start background loop (stopping restores stock 135 W within ~5s)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\SmbusIinFix\smbus_iin_ctl.ps1" -Action Stop
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\SmbusIinFix\smbus_iin_ctl.ps1" -Action Start
+
+# Disable / Re-enable auto-start on boot, logon, and sleep/hibernation wake
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\SmbusIinFix\smbus_iin_ctl.ps1" -Action DisableAutoStart
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\SmbusIinFix\smbus_iin_ctl.ps1" -Action EnableAutoStart
+```
+
+#### Uninstall (Remove Task & Installed Folder)
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\SmbusIinFix\smbus_iin_ctl.ps1" -Action Uninstall
+```
+
+> [!TIP]
+> If this guide unlocked your power limit and stopped battery drain, consider [buying me a coffee ☕](#donate).
+
+---
+
 ## 5. Important Warnings & Disclaimer
 
 > [!WARNING]
@@ -287,7 +374,31 @@ powershell.exe -NoProfile -Command "Remove-EventLog -Source 'ACTPFix' -ErrorActi
 
 ---
 
-## 6. License
+## Donate
+
+If you find this project useful, you can buy me a coffee ☕ via cryptocurrency:
+
+<details open>
+<summary><b>☕ Show Crypto Wallet Addresses</b></summary>
+<br>
+
+| Network | Supported Assets | Deposit Address |
+| :--- | :--- | :--- |
+| **BNB Smart Chain (`BEP20`)** | `USDT`, `USDC`, `ETH`, `SOL`, `BNB` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
+| **Arbitrum One** | `ETH`, `USDC` *(Native)*, `USDT` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
+| **Base** | `ETH`, `USDC` *(Native)* | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
+| **Polygon (`PoS`)** | `USDC` *(Native)*, `USDT` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
+| **Ethereum (`ERC20`)** | `ETH`, `USDC`, `USDT` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
+| **Solana (`SOL`)** | `SOL` | `FZRXHT9BM8Hn734xBqLQFFpd6uRutQRM8BYVYd9dnxA5` |
+| **Tron (`TRC20`)** | `USDT`, `TRX` | `TE1fbXFgZBHFgf3xYSGThU2KpoPCyDjRxM` |
+
+> **Important:** Please send **only** the listed assets over the exact networks specified above (e.g., native USDC rather than bridged USDC.e). Transfers sent via unsupported networks or unlisted contracts cannot be credited.
+
+</details>
+
+---
+
+## 7. License
 
 > **Note on Licensing:** Under the GNU Affero General Public License v3.0 (AGPL-3.0), all derivative works, redistributions, and network/hosted deployments must preserve copyright and attribution notices and be released under the same license.
 
@@ -308,27 +419,3 @@ GNU Affero General Public License for more details.
 You should have received a copy of the GNU Affero General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 ```
-
----
-
-## Donate
-
-If you find this project useful, you can support its development via cryptocurrency:
-
-<details>
-<summary><b>Show Crypto Wallet Addresses</b></summary>
-<br>
-
-| Network | Supported Assets | Deposit Address |
-| :--- | :--- | :--- |
-| **BNB Smart Chain (`BEP20`)** | `USDT`, `USDC`, `ETH`, `SOL`, `BNB` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
-| **Arbitrum One** | `ETH`, `USDC` *(Native)*, `USDT` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
-| **Base** | `ETH`, `USDC` *(Native)* | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
-| **Polygon (`PoS`)** | `USDC` *(Native)*, `USDT` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
-| **Ethereum (`ERC20`)** | `ETH`, `USDC`, `USDT` | `0x0ec7f4908d373c389fa4159276611e9d34b7030f` |
-| **Solana (`SOL`)** | `SOL` | `FZRXHT9BM8Hn734xBqLQFFpd6uRutQRM8BYVYd9dnxA5` |
-| **Tron (`TRC20`)** | `USDT`, `TRX` | `TE1fbXFgZBHFgf3xYSGThU2KpoPCyDjRxM` |
-
-> **Important:** Please send **only** the listed assets over the exact networks specified above (e.g., native USDC rather than bridged USDC.e). Transfers sent via unsupported networks or unlisted contracts cannot be credited.
-
-</details>

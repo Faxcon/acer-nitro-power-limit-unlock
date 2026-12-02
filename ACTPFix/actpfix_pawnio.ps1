@@ -1,5 +1,5 @@
 # actpfix_pawnio.ps1 - Quanta EC RAM 0x6D (ACTP / 0x056D / 0xFE70856D) <- 0x07 (180W)
-# Version: 0.1.0
+# Version: 0.2.0
 # Compatible with Windows PowerShell 5.1 AND PowerShell 7+.
 # Run in an elevated shell:
 #   powershell.exe -ExecutionPolicy Bypass -File .\actpfix_pawnio.ps1
@@ -17,7 +17,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$ScriptVersion = "0.1.0"
+$ScriptVersion = "0.2.0"
 
 $dir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $blob = Join-Path $dir "LpcACPIEC.bin"
