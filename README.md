@@ -376,7 +376,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\ProgramData\SmbusIin
 
 ## Donate
 
-If you find this project useful, you can buy me a coffee ☕ via cryptocurrency:
+If you find this project useful, you can support its development by buying me a coffee ☕ via **Buy Me a Coffee** or **cryptocurrency**:
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-faxcon94-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/faxcon94)
 
 <details open>
 <summary><b>☕ Show Crypto Wallet Addresses</b></summary>
