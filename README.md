@@ -51,7 +51,7 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
 - **How We Bypass It (and Why `ANV16-42` / `ANV16-61` Need `SmbusIinFix` Instead):**  
   `ProjectHookFix/projecthookfix_pawnio.ps1` acquires the `\BaseNamedObjects\Access_EC` mutex and executes the ACPI EC write sequence (`0x66 <- 0x81`, `0x62 <- 0x04`, `0x62 <- 0x0A`), then reads back `0x04` via command `0x80` to verify `0x0A`.
   - On **`ANV16-41`**, the EC dynamically scales `0xF668/0xF669` and the Charger IC input current limit, removing the 135 W cap until the next reboot/EC reset.
-  - On **`ANV16-42` / `ANV16-61` (`KH62H` / `KH62K`)**, changing `EC[0x04]` to `0x08`/`0x0A` **must NOT be used** because EC Flash ROM locks drop AC draw to ~60 W fallback (`-63.6 W` battery drain). Instead, leave `EC[0x04] = 0x06` and use **`SmbusIinFix`** (see [Section 2.3](#23-smbusiinfix-compal-anv16-42--anv16-61--ec-smbus-smpr)).
+  - On **`ANV16-42` / `ANV16-61` (`KH62H` / `KH62K`)**, changing `EC[0x04]` to `0x08`/`0x0A` **must NOT be used** because EC Flash ROM locks drop AC draw to ~60 W fallback (`-63.6 W` battery drain). Instead, leave `EC[0x04] = 0x06` and use **`SmbusIinFix`** (see [Section 2.3](#23-smbusiinfix-compal-ec-smbus-smpr)).
 
 ### 2.2. `ACTPFix` (Quanta 8051 EC Platforms — `ACTP` / EC RAM `0x6D`)
 - **How the Limit Is Implemented:**  
@@ -59,13 +59,14 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
   - Internal EC XDATA **`0x056D`**, MMIO **`0xFE70856D`**, and ACPI port `0x62/0x66` offset **`0x6D`** all refer to the same byte (`MOV DPH, #0x05`).
   - During boot, **`A01ODMDxeDriver`** writes **`0x02` (`135 W`)** to `0xFE70856D` (and `out 0x6E, 0x98`). Even on `ANV16S-41 / ANV16S-61`, where the EC firmware (`ZPM $1.08`) initially boots with `0x08` (`230 W`), `A01ODMDxeDriver` **overwrites it back down to `0x02` (`135 W`)** during DXE boot!
   - The EC polling loop checks `EC[0x056D] != EC[0x0361]` and automatically updates the active adapter wattage table and charger input current limit whenever `0x6D` changes.
-  - Quanta `ACTP` codes: `0x02 = 135 W`, **`0x07 = 180 W`**, **`0x08 = 230 W`**.
+  - Quanta `ACTP` codes: `0x02 = 135 W`, **`0x07 = 180 W`**, **`0x08 = 230 W`** *(Warning: **`0x06` [100 W] maps to `0x0280` [640] in the Charger `IIN_HOST` table—never write `0x06`**)*.
+  - Deep EC audits of **`ANV16S-61` (`ZPQf`/`ZPQ2f`)** and **`ANV16-72` (`ZPI_V1_50`)** confirmed **zero runtime resets** of `EC[0x056D]` (no `SMPR` polling needed—**`ACTPFix`** is the complete solution). Unlike Compal `KH62H`/`KH62K`, their Charger `IIN_HOST` tables (`0x07 -> 0x1180`, `0x08 -> 0x1600`) and DXE/SMM current tables (`0x07 -> 9470 mA`, `0x08 -> 12110 mA`) are **unlocked** (no `0xFF` entries).
 - **How We Bypass It:**  
   `ACTPFix/actpfix_pawnio.ps1` uses a zero-allocation, `ThreadPriority.Highest` C# helper (`PawnEcFast2`) with **ACPI Burst Mode (`0x82`/`0x83`)** to avoid Windows `acpi.sys` SCI interrupt race timeouts (`OBF` timeout):
   1. Reads `EC RAM 0x6D` first as a safety check (aborts unless `Before` is `0x02` or already at target, unless `-Force` is passed).
   2. Writes **`0x07` (`180 W`)** by default (or **`0x08` (`230 W`)** with `-TargetValue 0x08`) and reads back to confirm.
 
-### 2.3. `SmbusIinFix` (Compal `ANV16-42` / `ANV16-61` — EC SMBus `SMPR`)
+### 2.3. `SmbusIinFix` (Compal EC SMBus `SMPR`)
 - **Why `ProjectHookFix` Failed on `ANV16-42` / `ANV16-61` (`KH62H` V1.11 & V1.15, `KH62K` V1.15):**  
   1. **EC Flash ROM Locks (`0x8682..0x8707`):** In `KH62H` (both `V1.11` and `V1.15`) and `KH62K` (`V1.15`), the `IIN_HOST` lookup table only enables the `135 W` row (`idx 4`, `tag = 0x26`), while all `180–330 W` rows (`idx 5..8`, `13..16`) have their tag bytes patched to **`0xFF` (disabled)**. Setting `EC[0x04]` to `0x08`/`0x0A` causes a table miss and drops AC wall input to **~55–60 W** (`-63.6 W` battery drain on live `Ryzen 7 260 + RTX 5060` hardware).
   2. **Hardcoded Thresholds & Isolated MMIO/Bridges:** `0xF668/0xF669` is unconditionally overwritten with `0x35/0x2D` (`53/45`), the `ERIB/ERBD` indirect bridge (`0xD0`/`0xA1`) returns `0x00`, and `H2RAM` MMIO blocks `0xF6xx/0xF7xx` return `0xFF`. Downgrading BIOS from `V1.15` to `V1.11` has no effect because the `0x8682` table and charger loop are identical.
@@ -78,12 +79,12 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
   - **Adaptive Watchdog Loop:** Because the EC charger loop (`0x145d6..0x148c5`) resets `0x3F` back to `0x0CC0` every ~4–5 seconds, **`SmbusIinFix`** leaves `EC[0x04]` at stock `0x06` and runs a `SYSTEM` daemon (`SmbusIinFix/smbus_iin_daemon.ps1`) with fail-safe hardware ID verification:
     - **Active (Barrel AC `EC[0x04] == 0x06`):** Polls every **`75 ms`** (average recovery <38 ms, releasing `Global\Access_EC` between ticks so HWiNFO64 and NitroSense run smoothly).
     - **Standby (Battery / USB-C PD):** Switches to **`1500 ms` OS-only check** (`GetSystemPowerStatus`) with **zero SMBus traffic**, and automatically resumes when barrel AC is reconnected or after Sleep/Hibernation/Modern Standby resume.
-  - **Hardware Coverage:** Live testing on `ANV16-42` (`KH62H`) confirmed that holding `IIN_HOST` at `0x1000` with `EC[0x04] = 0x06` stops Turbo Mode battery drain *(the persistent `SmbusIinFix` service wrapper itself awaits end-to-end live service testing)*. Both `ANV16-42` and `ANV16-61` packages contain byte-identical **`KH62H.bin`** (Phoenix/Hawk) and **`KH62K.bin`** (Strix/Krackan) images (`KH62H`/`KH62K` distinguish SoC revision, not chassis). Static disassembly of `KH62K.bin` (`EC @0x1812370`) confirms identical `0x8682`, `82 3f 00 05`, and `SMPR` routines (only 5 call-offset bytes shifted), so **`KH62K` is statically compatible with `SmbusIinFix`** (awaiting live `0xFE/0xFF` and `5 mΩ` confirmation).
+  - **Hardware Coverage:** Live testing on `ANV16-42` (`KH62H`) confirmed that holding `IIN_HOST` at `0x1000` with `EC[0x04] = 0x06` stops Turbo Mode battery drain *(the persistent `SmbusIinFix` service wrapper itself awaits end-to-end live service testing)*. Both `ANV16-42` and `ANV16-61` packages contain byte-identical **`KH62H.bin`** (Phoenix/Hawk) and **`KH62K.bin`** (Strix/Krackan) images (`KH62H`/`KH62K` distinguish SoC revision, not chassis). Static disassembly of `KH62K.bin` (`EC @0x1812370`) confirms identical `0x8682`, `82 3f 00 05`, and `SMPR` routines (only 5 call-offset bytes shifted), so **`KH62K` is statically compatible with `SmbusIinFix`**. Deep EC audits also revealed this **same `>135 W` `0xFF` Charger `IIN_HOST` lock + `SMPR` mailbox architecture** in Intel Compal models **`ANV16S-71`** (`EC+0x086c0`) and **`ANV16-71`** (`EC+0x082db`), making **`SmbusIinFix`** the likely solution there as well (see caveats below).
 
 ### 2.4. Exceptions & Special Cases
 - **`ANV16-A31` (`ZKPf` / `ZKP2f`):** Uses `ITE51300` EC and `A01ODMDxeDriver` already writes **`ACTP = 0x07` (`180 W`)** out of the box—no 135 W lock exists.
-- **`ANV16S-71` (`BALTIKA_L151`):** Intel Compal platform with no DXE lock; EC registers `0xEC07` and `0xF668/0xF669` scale dynamically from 65 W to 330 W based on adapter ID (`0xF404`), falling back to 135 W only for unrecognized adapters.
-- **`ANV16-71` (`COMPAL_JH63T`):** Intel Compal platform with no DXE lock or `ACTP`; while EC `0xEC17` supports 65–330 W, `0xF668/0xF669` is hardcoded to `0x35/0x2D` (~135 W threshold) regardless of adapter ID. Existing `ProjectHookFix` / `ACTPFix` scripts do **not** apply to this model.
+- **`ANV16S-71` (`BALTIKA_L151`, V1.06 `$KH63U`):** Intel Compal platform where `ProjectHookDxe` is only a `0x5c4 B` stub, and `EC[0xEC07:EC08]` / `EC[0xF668:F669]` scale with `EC[0x04]` (`0x06 = 135 W`, `0x0A = 230 W`, `0x09 = 330 W`). However, **deep EC disassembly uncovered a hidden `>135 W` `0xFF` Charger `IIN_HOST` lock (`EC+0x086c0`)** nearly identical to `ANV16-42` (`KH62H`), plus `5 mΩ` shunt scaling (`0x0CC0` stock) and periodic EC resets (`EC+0x1c8a3`). On a stock 135 W adapter (`EC[0x04] = 0x06`), raising `EC[0x04]` alone risks falling back to ~`60 W` (`0x0600`). **`SmbusIinFix`** (`SMPR` `0x3F` polling while keeping `EC[0x04] = 0x06`) is expected to stop battery drain *(subject to live confirmation of `0xFE/0xFF`, `5 mΩ`, and whether `EC[0xEC07] = 135 W` triggers secondary `EC[0xEB78]` throttling under combined load—if so, a hybrid `EC[0x04]=0x0A` + `SMPR` approach would be needed)*.
+- **`ANV16-71` (`COMPAL_JH63T`, V1.11 `$KH62T`):** Intel Compal platform where `ProjectHookDxe` is a stub, `EC[0xEC17]` scales with `EC[0x04]` (`0x06 = 135 W`, `0x0A = 230 W`; unknown `0 W`), **`EC[0xF668/F669]` is unconditionally hardcoded to `0x35/0x2D` (`53/45`)**, **and** `EC+0x082db` contains the **same `>135 W` `0xFF` Charger `IIN_HOST` lock** (`0x0CC0` @ `5 mΩ`, periodic EC resets) as `ANV16-42` (`KH62H`). Do **not** raise `EC[0x04]` alone (risks ~`60 W` fallback). **`SmbusIinFix`** (`SMPR` `0x3F` polling while keeping `EC[0x04] = 0x06`) is expected to raise Charger `IIN_HOST` *(awaiting live `0xFE/0xFF`, `5 mΩ`, and verification of whether `EC[0xEC17]=135 W` or hardcoded `EC[0xF668]=0x35` [`EC[0xF667]`] still triggers secondary throttling)*.
 
 ---
 
@@ -97,14 +98,14 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
 | **ANV15-41** | AMD (Rembrandt Zen3+) / Quanta | `ZYT.fd` (`V1.52 $ZYT1`, EC `ZYT $1.11`) | `A01ODMDxe` + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | **✅ Live-tested (RWEverything + PawnIO, Working)** |
 | **ANV15-42** | AMD (Phoenix Zen4) / Quanta | `ZYTA.fd` (`V1.26 $ZYTA`, EC `ZYTA $1.07`) | `A01ODMDxe` + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | ⏳ Not live-tested yet *(Statically compatible — expected to work)* |
 | **ANV15-A31** | AMD (Rembrandt Zen3+) / Quanta | `ZKB.fd` (`V1.05 $ZKB`, EC `ZKB $1.05`) | `A01ODMDxe` + SMM + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | ⏳ Not live-tested yet *(Statically compatible — expected to work)* |
-| **ANV16S-41** | AMD (Zen5 / Zen4 R5 240) / Quanta | `ZPQf.fd`, `ZPQ2f.fd` (`V1.14`, EC `ZPM $1.08`) | EC initializes `0x08`, but `A01ODMDxe` overwrites to `0x02` (**135 W**) at boot | **`ACTPFix`** (`0x6D <- 0x07` or `-TargetValue 0x08`) | ⏳ Not live-tested yet *(Statically compatible — awaiting live `Before: 0x02` confirmation)* |
-| **ANV16S-61** | AMD (Zen5 / Zen4) / Quanta | `ZPQf.fd`, `ZPQ2f.fd` (`V1.14`, twin) | EC initializes `0x08`, but `A01ODMDxe` overwrites to `0x02` (**135 W**) at boot | **`ACTPFix`** (`0x6D <- 0x07` or `-TargetValue 0x08`) | ⏳ Not live-tested yet *(Statically compatible — awaiting live `Before: 0x02` confirmation)* |
+| **ANV16S-41** | AMD (Zen5 / Zen4 R5 240) / Quanta | `ZPQf.fd`, `ZPQ2f.fd` (`V1.14`, EC `ZPM $1.08`, twin) | EC boots `0x08`, but `A01ODMDxe` overwrites `ACTP` (`0x056D`) to `0x02` (**135 W**) at boot; no periodic reset; Charger `IIN_HOST` `0x07`/`0x08` unlocked | **`ACTPFix`** (`0x6D <- 0x07` or `-TargetValue 0x08`) *(Deep-audited: `SMPR` not needed; never write `0x06`)* | ⏳ Not live-tested yet *(Deep-audited & statically confirmed for `ACTPFix` — awaiting live `Before: 0x02` & load test)* |
+| **ANV16S-61** | AMD (Zen5 / Zen4) / Quanta | `ZPQf.fd`, `ZPQ2f.fd` (`V1.14`, twin) | EC boots `0x08`, but `A01ODMDxe` overwrites `ACTP` (`0x056D`) to `0x02` (**135 W**) at boot; no periodic reset; Charger `IIN_HOST` `0x07`/`0x08` unlocked | **`ACTPFix`** (`0x6D <- 0x07` or `-TargetValue 0x08`) *(Deep-audited: `SMPR` not needed; never write `0x06`)* | ⏳ Not live-tested yet *(Deep-audited & statically confirmed for `ACTPFix` — awaiting live `Before: 0x02` & load test)* |
 | **ANV16-A31** | AMD (Zen5 / Zen4) / Quanta (`ITE51300`) | `ZKPf.fd`, `ZKP2f.fd` (`V1.05`) | `A01ODMDxe`: **`ACTP = 0x07` (180 W)** | **Not needed** *(No 135 W lock)* | ℹ️ Factory 180 W |
 | **ANV15-51** | Intel (ADL / RPL-P) / Quanta | `ZYPf.fd`, `ZYQf.fd` (`V1.53`) | `A01ODMDxe` + SMM + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | **✅ Live-tested (Working)** |
 | **ANV15-52** | Intel (ADL / RPL-P) / Quanta | `ZYPf.fd`, `ZYQf.fd` (`V1.53`) | `A01ODMDxe` + SMM + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | **✅ Live-tested (Working)** |
-| **ANV16-72** | Intel (ADL / RPL-P) / Quanta | `ZPI_V1_50.fd` (`V1.50 $ZPI`, EC `ZPIA$1.03`) | `A01ODMDxe` + SMM + EC `0x056D = 0x02` (**135 W**) | **`ACTPFix`** (`0x6D <- 0x07`) | ⏳ Not live-tested yet *(Statically compatible — expected to work)* |
-| **ANV16-71** | Intel (ADL-PX / RPL) / Compal | `abobios.bin` (`V1.11 $KH62T`, `COMPAL_JH63T`) | No DXE lock; EC `0xF668/0xF669` fixed at `53/45` (~135 W threshold) | **Current scripts do not apply** | ⏳ Not live-tested yet *(Different Compal EC mechanism)* |
-| **ANV16S-71** | Intel (ADL / RPL-P) / Compal | `abobios.bin` (`V1.06 $KH63U`, `BALTIKA_L151`) | No DXE lock; **65–330 W dynamic** by adapter ID (135 W unknown fallback) | **Not needed** *(Scales dynamically)* | ⏳ Not live-tested yet *(Dynamic behavior)* |
+| **ANV16-72** | Intel (ADL / RPL-P) / Quanta | `ZPI_V1_50.fd` (`V1.50 $ZPI`, EC `ZPIA$1.03`) | `A01ODMDxe` + EC boot `ACTP` (`0x056D`) = `0x02` (**135 W**); no periodic reset; Charger `IIN_HOST` `0x07`/`0x08` unlocked | **`ACTPFix`** (`0x6D <- 0x07` or `-TargetValue 0x08`) *(Deep-audited: `SMPR` not needed; never write `0x06`)* | ⏳ Not live-tested yet *(Deep-audited & statically confirmed for `ACTPFix` — awaiting live `Before: 0x02` & load test)* |
+| **ANV16-71** | Intel (ADL-PX / RPL) / Compal | `abobios.bin` (`V1.11 $KH62T`, `COMPAL_JH63T`) | No DXE lock; EC+`0x082db` `>135 W` Charger `IIN_HOST` tags `0xFF` (`0x3F=0x0CC0` @ `5 mΩ`, periodic EC reset); `EC[0xEC17]=135 W` & `EC[0xF668/69]` hardcoded `53/45` | **`SmbusIinFix` (Expected)** *(via `SMPR` `0x3F <- 0x1000/0x1100`, keeping `EC[0x04]=0x06`; do NOT use `ProjectHookFix` alone)* | ⏳ Not live-tested yet *(Statically matches `SmbusIinFix` `SMPR` — awaiting live `0xFE/0xFF`, `5 mΩ` & `EC[0xF668]`/`0xEC17` throttle test)* |
+| **ANV16S-71** | Intel (ADL / RPL-P) / Compal | `abobios.bin` (`V1.06 $KH63U`, `BALTIKA_L151`) | No DXE lock; EC+`0x086c0` `>135 W` Charger `IIN_HOST` tags `0xFF` (`0x3F=0x0CC0` @ `5 mΩ`, periodic EC reset); `EC[0xEC07]` & `EC[0xF668/69]` = `135 W` on stock `0x06` | **`SmbusIinFix` (Expected)** *(via `SMPR` `0x3F <- 0x1000/0x1100`, keeping `EC[0x04]=0x06`; do NOT use `ProjectHookFix` alone)* | ⏳ Not live-tested yet *(Statically matches `SmbusIinFix` `SMPR` — awaiting live `0xFE/0xFF`, `5 mΩ` & `EC[0xEC07]` throttle test)* |
 
 ---
 
@@ -125,7 +126,7 @@ Instead, our scripts use the signed kernel driver **[PawnIO](https://pawnio.eu)*
 Targets Compal `ANV16-41` with the `ProjectHookDxe` lock (`EC RAM 0x04 <- 0x0A`).
 
 - **Verified Working (Live-Tested):** `ANV16-41` (AMD)
-- **Not Supported (Use `SmbusIinFix` Instead):** `ANV16-42` (AMD), `ANV16-61` (AMD) *(do **not** write `0x08`/`0x0A` on `KH62H`/`KH62K` as it drops AC input power to ~60 W — see [Section 2.3](#23-smbusiinfix-compal-anv16-42--anv16-61--ec-smbus-smpr) and [Section 4.3](#43-smbusiinfix-smbusiinfix))*
+- **Not Supported (Use `SmbusIinFix` Instead):** `ANV16-42` (AMD), `ANV16-61` (AMD), `ANV16S-71` (Intel), `ANV16-71` (Intel) *(do **not** write `0x08`/`0x0A` alone on these models as EC Flash ROM `0xFF` locks can drop AC input power to ~60 W — see [Section 2.3](#23-smbusiinfix-compal-ec-smbus-smpr) and [Section 4.3](#43-smbusiinfix-smbusiinfix))*
 
 #### Install
 
@@ -207,7 +208,8 @@ powershell.exe -NoProfile -Command "Remove-EventLog -Source 'ProjectHookFix' -Er
 Targets Quanta 8051 EC models with the `ACTP` lock (`EC RAM 0x6D <- 0x07`).
 
 - **Verified Working (Live-Tested):** `ANV15-41` (AMD), `ANV15-51` (Intel), `ANV15-52` (Intel)
-- **Expected to Work (Statically Confirmed):** `ANV15-42` (AMD), `ANV15-A31` (AMD), `ANV16S-41` (AMD), `ANV16S-61` (AMD), `ANV16-72` (Intel)
+- **Expected to Work (Statically Confirmed):** `ANV15-42` (AMD), `ANV15-A31` (AMD), `ANV16S-41` (AMD), `ANV16S-61` (AMD — deep-audited), `ANV16-72` (Intel — deep-audited)
+*(Safety note: On Quanta models, only use valid targets `0x07` [180 W] or `0x08` [230 W]; never write `0x06` as it maps to `0x0280` in the Charger `IIN_HOST` table.)*
 
 #### Install
 
@@ -284,10 +286,10 @@ powershell.exe -NoProfile -Command "Remove-EventLog -Source 'ACTPFix' -ErrorActi
 
 ### 4.3. SmbusIinFix (`SmbusIinFix/`)
 
-Targets Compal `ANV16-42` / `ANV16-61` (`KH62H` / `KH62K`) by keeping `EC[0x04]` at stock `0x06` and raising TI `BQ24780S` `IIN_HOST` (`0x3F`) via EC SMBus `SMPR`.
+Targets Compal models with the EC Flash ROM `0xFF` Charger `IIN_HOST` lock (`ANV16-42`, `ANV16-61`, and statically matched Intel Compal models `ANV16S-71` / `ANV16-71`) by keeping `EC[0x04]` at stock `0x06` and raising TI `BQ24780S` `IIN_HOST` (`0x3F`) via EC SMBus `SMPR`.
 
 - **Verified Mechanism (Live-Tested on `ANV16-42` `KH62H`):** `EC[0x04] = 0x06` + `IIN_HOST = 0x1000` (`160W`) stopped Turbo Mode battery drain *(persistent `SmbusIinFix` service wrapper awaits end-to-end live testing)*
-- **Statically Compatible:** `ANV16-42` (`KH62K`), `ANV16-61` (`KH62H` / `KH62K`)
+- **Expected to Work (Statically Matched — Pending Live Test):** `ANV16-42` (`KH62K`), `ANV16-61` (`KH62H` / `KH62K`), `ANV16S-71` (`KH63U`), `ANV16-71` (`KH62T`) *(Always run `-Action Diagnostic` first—`SmbusIinFix` automatically aborts without writing if `0xFE/0xFF` or `5 mΩ` `0x3F` readings do not match; on `ANV16S-71`/`ANV16-71`, live testing is also needed to check whether `EC[0xEC07]`/`EC[0xEC17]`/`EC[0xF668]` causes secondary throttling)*
 - **Power Profiles (`5 mΩ` shunt):** `160W` (`0x1000` / `8192 mA`, default) and `180W` (`0x1100` / `8704 mA`, optional). **Requires a 180 W or 230 W Acer barrel charger**—do not use with the stock 135 W charger.
 
 #### Install
