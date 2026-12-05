@@ -1,6 +1,6 @@
 # Acer Nitro V15 / V16 / V16S / V17 — All AMD & Intel Variants (A31, S41/S61/S71, I31) — BIOS & EC Power Limit Unlock Guide
 
-[![Version](https://img.shields.io/badge/version-0.2.0-blue?style=flat-square)](https://github.com/Faxcon/acer-nitro-power-limit-unlock/releases)
+[![Version](https://img.shields.io/github/v/release/Faxcon/acer-nitro-power-limit-unlock?style=flat-square)](https://github.com/Faxcon/acer-nitro-power-limit-unlock/releases)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square)
 [![GitHub stars](https://img.shields.io/github/stars/Faxcon/acer-nitro-power-limit-unlock?style=flat-square)](https://github.com/Faxcon/acer-nitro-power-limit-unlock/stargazers)
 [![Downloads](https://img.shields.io/github/downloads/Faxcon/acer-nitro-power-limit-unlock/total?style=flat-square)](https://github.com/Faxcon/acer-nitro-power-limit-unlock/releases)
