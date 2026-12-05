@@ -2,6 +2,8 @@
 
 [![Version](https://img.shields.io/badge/version-0.2.0-blue?style=flat-square)](https://github.com/Faxcon/acer-nitro-power-limit-unlock/releases)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square)
+[![GitHub stars](https://img.shields.io/github/stars/Faxcon/acer-nitro-power-limit-unlock?style=flat-square)](https://github.com/Faxcon/acer-nitro-power-limit-unlock/stargazers)
+[![Downloads](https://img.shields.io/github/downloads/Faxcon/acer-nitro-power-limit-unlock/total?style=flat-square)](https://github.com/Faxcon/acer-nitro-power-limit-unlock/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-green?style=flat-square)](#7-license)
 [![Buy Me a Coffee](https://img.shields.io/badge/Donate-Buy%20Me%20a%20Coffee%20%E2%98%95-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black)](#donate)
 
