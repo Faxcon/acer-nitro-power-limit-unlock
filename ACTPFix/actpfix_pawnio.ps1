@@ -1,23 +1,27 @@
 # actpfix_pawnio.ps1 - Quanta EC RAM 0x6D (ACTP / 0x056D / 0xFE70856D) <- 0x07 (180W)
-# Version: 0.2.0
+# Version: 0.3.0
 # Compatible with Windows PowerShell 5.1 AND PowerShell 7+.
 # Run in an elevated shell:
 #   powershell.exe -ExecutionPolicy Bypass -File .\actpfix_pawnio.ps1
 #   pwsh           -ExecutionPolicy Bypass -File .\actpfix_pawnio.ps1
+# Optional flags:
+#   -ReadOnly          Only read and display EC RAM 0x6D without modifying it
+#   -TargetValue 0x08  Write 230W code (default: 0x07 = 180W; never write 0x06!)
+#   -DelaySeconds 0    Startup delay in seconds
+#   -Force             Override laptop variant check and/or unexpected initial EC value
 #
 # Requires: Official signed PawnIO installed (https://pawnio.eu).
 # Uses official signed LpcACPIEC.bin (ports 0x62/0x66) from namazso/PawnIO.Modules.
-# Auto-downloads the latest release of LpcACPIEC.bin next to this script if missing
-# (no SHA-256 pinning; PawnIO verifies the module signature natively).
 
 param(
     [int]$DelaySeconds = 0,
     [byte]$TargetValue = 0x07,
+    [switch]$ReadOnly,
     [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
-$ScriptVersion = "0.2.0"
+$ScriptVersion = "0.3.0"
 
 $dir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $blob = Join-Path $dir "LpcACPIEC.bin"
@@ -28,16 +32,103 @@ function Write-Log([string]$m) {
     Add-Content -Path $logFile -Value $line -ErrorAction SilentlyContinue
 }
 
+function Get-AcerNitroVariantInfo {
+    $csModel   = ""
+    $csSku     = ""
+    $prodName  = ""
+    $boardProd = ""
+    $biosVer   = ""
+    try {
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+        if ($cs) { $csModel = [string]$cs.Model; $csSku = [string]$cs.SystemSKUNumber }
+    } catch { }
+    try {
+        $csp = Get-CimInstance -ClassName Win32_ComputerSystemProduct -ErrorAction SilentlyContinue
+        if ($csp) { $prodName = [string]$csp.Name }
+    } catch { }
+    try {
+        $bb = Get-CimInstance -ClassName Win32_BaseBoard -ErrorAction SilentlyContinue
+        if ($bb) { $boardProd = [string]$bb.Product }
+    } catch { }
+    try {
+        $bios = Get-CimInstance -ClassName Win32_BIOS -ErrorAction SilentlyContinue
+        if ($bios) { $biosVer = [string]$bios.SMBIOSBIOSVersion }
+    } catch { }
+
+    $combined = "$csModel $prodName $csSku $boardProd"
+    $variant = ""
+    if ($combined -match '(?i)\b(ANV\d{2}S?-[A-Z0-9]+)\b') {
+        $variant = $Matches[1].ToUpperInvariant()
+    }
+    return @{
+        Variant   = $variant
+        Model     = $csModel.Trim()
+        Product   = $prodName.Trim()
+        BaseBoard = $boardProd.Trim()
+        BiosVer   = $biosVer.Trim()
+    }
+}
+
+function Assert-ActpFixVariantCompatibility {
+    param([switch]$AllowOverride, [switch]$IsReadOnly)
+    $info = Get-AcerNitroVariantInfo
+    $summary = "Model='$($info.Model)', BaseBoard='$($info.BaseBoard)', BIOS='$($info.BiosVer)', DetectedVariant='$(if ($info.Variant) { $info.Variant } else { 'UNKNOWN' })'"
+    Write-Output ("System: " + $summary)
+    Write-Log ("System: " + $summary)
+
+    $supported  = @("ANV15-41", "ANV15-42", "ANV15-A31", "ANV16S-41", "ANV16S-61", "ANV15-51", "ANV15-52", "ANV16-72", "ANV17-I31")
+    $useSmbus   = @("ANV16-42", "ANV16-61", "ANV17-41", "ANV17-61", "ANV16S-71", "ANV16-71")
+    $useHook    = @("ANV16-41")
+    $factory180 = @("ANV16-A31")
+
+    if ($info.Variant -in $supported) {
+        if ($info.Variant -eq "ANV17-I31" -and (-not $IsReadOnly)) {
+            Write-Output "NOTE: ANV17-I31 (ITE51300-SB) is statically matched; run -ReadOnly first to confirm EC[0x6D] = 0x02."
+            Write-Log "NOTE: ANV17-I31 detected (static match)."
+        }
+        return
+    }
+    if ($IsReadOnly) {
+        Write-Output "NOTE: Running in -ReadOnly mode on unlisted/other variant ($($info.Variant))."
+        return
+    }
+
+    $reason = ""
+    if ($info.Variant -in $useSmbus) {
+        $reason = "Detected $($info.Variant) (Compal EC with SMBus lock). ACTPFix is for Quanta models - use SmbusIinFix instead!"
+    } elseif ($info.Variant -in $useHook) {
+        $reason = "Detected $($info.Variant) (Compal ProjectHookDxe). ACTPFix is for Quanta models - use ProjectHookFix instead!"
+    } elseif ($info.Variant -in $factory180) {
+        $reason = "Detected $($info.Variant) which ships with factory 180W (ACTP=0x07) - no fix is needed."
+    } else {
+        $reason = "Laptop variant '$($info.Variant)' (Model='$($info.Model)') is not in the verified ACTPFix compatibility list ($($supported -join ', '))."
+    }
+
+    if ($AllowOverride) {
+        Write-Warning ("Variant check overridden with -Force: " + $reason)
+        Write-Log ("WARN (Force override): " + $reason)
+    } else {
+        throw ("VARIANT SAFETY ABORT: " + $reason + " Pass -Force only if you have verified Quanta ACTP 0x6D compatibility.")
+    }
+}
+
 if ($env:ACTPFIX_DELAY) { $DelaySeconds = [int]$env:ACTPFIX_DELAY }
 
 Write-Output ("ACTPFix v" + $ScriptVersion)
-Write-Log ("START v" + $ScriptVersion + ": user=" + $env:USERNAME + ", ps=" + $PSVersionTable.PSVersion + ", delay=" + $DelaySeconds + "s, target=0x" + ("{0:X2}" -f $TargetValue))
+Write-Log ("START v" + $ScriptVersion + ": user=" + $env:USERNAME + ", ps=" + $PSVersionTable.PSVersion + ", delay=" + $DelaySeconds + "s, target=0x" + ("{0:X2}" -f $TargetValue) + ", readOnly=" + $ReadOnly)
+
+# Reject known dangerous ACTP value 0x06 (maps to 100W / 0x0280 in Charger IIN_HOST table)
+if ((-not $ReadOnly) -and ($TargetValue -eq 0x06) -and (-not $Force)) {
+    throw "Safety abort: TargetValue 0x06 maps to 100W (0x0280) in the Quanta Charger table and must not be used. Use 0x07 (180W) or 0x08 (230W)."
+}
 
 $handle = [IntPtr]::Zero
 $mutex  = $null
 $owned  = $false
 
 try {
+    Assert-ActpFixVariantCompatibility -AllowOverride:$Force -IsReadOnly:$ReadOnly
+
     if ($DelaySeconds -gt 0) { Start-Sleep -Seconds $DelaySeconds }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -71,7 +162,7 @@ try {
         }
     }
 
-    # 3. Auto-download latest official signed release if still missing (no hash check)
+    # 3. Auto-download latest official signed release if still missing
     if (-not (Test-Path $blob)) {
         Write-Output "Downloading latest official signed LpcACPIEC.bin module..."
         Write-Log "Downloading latest official signed LpcACPIEC.bin module..."
@@ -334,27 +425,33 @@ public sealed class PawnEcFast2 {
     Write-Output ("Before: EC RAM 0x6D (ACTP) = 0x" + ("{0:X2}" -f $before))
     Write-Log    ("Before: EC RAM 0x6D (ACTP) = 0x" + ("{0:X2}" -f $before))
 
-    if (-not $Force -and $before -ne 0x02 -and $before -ne $TargetValue) {
-        throw ("Safety abort: expected ACTP=0x02 (or 0x" + ("{0:X2}" -f $TargetValue) + "), got 0x" + ("{0:X2}" -f $before) + ". Use -Force to override.")
-    }
-
-    if ($before -eq $TargetValue) {
-        $msg = "ACTP already 0x" + ("{0:X2}" -f $before) + " (no change needed)"
+    if ($ReadOnly) {
+        $msg = "READ-ONLY: EC RAM 0x6D (ACTP) = 0x" + ("{0:X2}" -f $before)
         Write-Output $msg
-        Write-Log ("OK: " + $msg)
+        Write-Log $msg
     } else {
-        $ec.WriteEcRam($ecOffset, $TargetValue)
-        Start-Sleep -Milliseconds 50
-        $after = $ec.ReadEcRam($ecOffset)
-        if ($after -lt 0) {
-            throw ("Read-back timeout after write (initStatus=0x" + ("{0:X2}" -f $ec.InitStatus) + ", lastStatus=0x" + ("{0:X2}" -f $ec.LastStatus) + ")")
+        if (-not $Force -and $before -ne 0x02 -and $before -ne $TargetValue) {
+            throw ("Safety abort: expected ACTP=0x02 (or 0x" + ("{0:X2}" -f $TargetValue) + "), got 0x" + ("{0:X2}" -f $before) + ". Use -Force to override.")
         }
-        if ($after -ne $TargetValue) {
-            throw ("Verify failed: wrote 0x" + ("{0:X2}" -f $TargetValue) + ", read back 0x" + ("{0:X2}" -f $after))
+
+        if ($before -eq $TargetValue) {
+            $msg = "ACTP already 0x" + ("{0:X2}" -f $before) + " (no change needed)"
+            Write-Output $msg
+            Write-Log ("OK: " + $msg)
+        } else {
+            $ec.WriteEcRam($ecOffset, $TargetValue)
+            Start-Sleep -Milliseconds 50
+            $after = $ec.ReadEcRam($ecOffset)
+            if ($after -lt 0) {
+                throw ("Read-back timeout after write (initStatus=0x" + ("{0:X2}" -f $ec.InitStatus) + ", lastStatus=0x" + ("{0:X2}" -f $ec.LastStatus) + ")")
+            }
+            if ($after -ne $TargetValue) {
+                throw ("Verify failed: wrote 0x" + ("{0:X2}" -f $TargetValue) + ", read back 0x" + ("{0:X2}" -f $after))
+            }
+            $msg = "SUCCESS: EC RAM 0x6D (ACTP) = 0x" + ("{0:X2}" -f $after)
+            Write-Output $msg
+            Write-Log ($msg + " (user=" + $env:USERNAME + ")")
         }
-        $msg = "SUCCESS: EC RAM 0x6D (ACTP) = 0x" + ("{0:X2}" -f $after)
-        Write-Output $msg
-        Write-Log ($msg + " (user=" + $env:USERNAME + ")")
     }
 
     try {

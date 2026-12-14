@@ -1,5 +1,5 @@
 # projecthookfix_pawnio.ps1 - Compal EC RAM 0x04 <- 0x0A (230W) via PawnIO + signed LpcACPIEC module
-# Version: 0.2.0
+# Version: 0.3.0
 # Compatible with Windows PowerShell 5.1 AND PowerShell 7+.
 # Run in an elevated shell:
 #   powershell.exe -ExecutionPolicy Bypass -File .\projecthookfix_pawnio.ps1
@@ -8,11 +8,10 @@
 #   -ReadOnly          Only read and display EC RAM 0x04 without modifying it
 #   -TargetValue 0x08  Write a custom adapter code (default: 0x0A = 230W)
 #   -DelaySeconds 0    Override startup delay (default: 0s interactive, 20s as SYSTEM)
-#   -Force             Write even if initial value is not 0x06/0x08/TargetValue
+#   -Force             Override laptop variant check and/or unexpected initial EC value
 #
 # Requires: Official signed PawnIO installed (https://pawnio.eu).
 # Uses official signed LpcACPIEC.bin (ports 0x62/0x66) from namazso/PawnIO.Modules.
-# Requires the "\BaseNamedObjects\Access_EC" mutant to be held.
 
 param(
     [int]$DelaySeconds = -1,
@@ -22,7 +21,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$ScriptVersion = "0.2.0"
+$ScriptVersion = "0.3.0"
 
 $dir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $blob = Join-Path $dir "LpcACPIEC.bin"
@@ -31,6 +30,80 @@ $logFile = Join-Path $dir "projecthookfix.log"
 function Write-Log([string]$m) {
     $line = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss") + "  " + $m
     Add-Content -Path $logFile -Value $line -ErrorAction SilentlyContinue
+}
+
+function Get-AcerNitroVariantInfo {
+    $csModel   = ""
+    $csSku     = ""
+    $prodName  = ""
+    $boardProd = ""
+    $biosVer   = ""
+    try {
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+        if ($cs) { $csModel = [string]$cs.Model; $csSku = [string]$cs.SystemSKUNumber }
+    } catch { }
+    try {
+        $csp = Get-CimInstance -ClassName Win32_ComputerSystemProduct -ErrorAction SilentlyContinue
+        if ($csp) { $prodName = [string]$csp.Name }
+    } catch { }
+    try {
+        $bb = Get-CimInstance -ClassName Win32_BaseBoard -ErrorAction SilentlyContinue
+        if ($bb) { $boardProd = [string]$bb.Product }
+    } catch { }
+    try {
+        $bios = Get-CimInstance -ClassName Win32_BIOS -ErrorAction SilentlyContinue
+        if ($bios) { $biosVer = [string]$bios.SMBIOSBIOSVersion }
+    } catch { }
+
+    $combined = "$csModel $prodName $csSku $boardProd"
+    $variant = ""
+    if ($combined -match '(?i)\b(ANV\d{2}S?-[A-Z0-9]+)\b') {
+        $variant = $Matches[1].ToUpperInvariant()
+    }
+    return @{
+        Variant   = $variant
+        Model     = $csModel.Trim()
+        Product   = $prodName.Trim()
+        BaseBoard = $boardProd.Trim()
+        BiosVer   = $biosVer.Trim()
+    }
+}
+
+function Assert-ProjectHookVariantCompatibility {
+    param([switch]$AllowOverride, [switch]$IsReadOnly)
+    $info = Get-AcerNitroVariantInfo
+    $summary = "Model='$($info.Model)', BaseBoard='$($info.BaseBoard)', BIOS='$($info.BiosVer)', DetectedVariant='$(if ($info.Variant) { $info.Variant } else { 'UNKNOWN' })'"
+    Write-Output ("System: " + $summary)
+    Write-Log ("System: " + $summary)
+
+    $supported  = @("ANV16-41")
+    $useSmbus   = @("ANV16-42", "ANV16-61", "ANV17-41", "ANV17-61", "ANV16S-71", "ANV16-71")
+    $useActp    = @("ANV15-41", "ANV15-42", "ANV15-A31", "ANV16S-41", "ANV16S-61", "ANV15-51", "ANV15-52", "ANV16-72", "ANV17-I31")
+    $factory180 = @("ANV16-A31")
+
+    if ($info.Variant -in $supported) { return }
+    if ($IsReadOnly) {
+        Write-Output "NOTE: Running in -ReadOnly mode on unlisted/other variant ($($info.Variant))."
+        return
+    }
+
+    $reason = ""
+    if ($info.Variant -in $useSmbus) {
+        $reason = "Detected $($info.Variant) (locked Compal EC Flash ROM 0xFF). Writing EC[0x04] causes a ~60W AC fallback! Use SmbusIinFix instead."
+    } elseif ($info.Variant -in $useActp) {
+        $reason = "Detected $($info.Variant) (Quanta EC). ProjectHookFix is for Compal ANV16-41 only - use ACTPFix instead!"
+    } elseif ($info.Variant -in $factory180) {
+        $reason = "Detected $($info.Variant) which ships with factory 180W (ACTP=0x07) - no fix is needed."
+    } else {
+        $reason = "Laptop variant '$($info.Variant)' (Model='$($info.Model)') is not in the verified ProjectHookFix list ($($supported -join ', '))."
+    }
+
+    if ($AllowOverride) {
+        Write-Warning ("Variant check overridden with -Force: " + $reason)
+        Write-Log ("WARN (Force override): " + $reason)
+    } else {
+        throw ("VARIANT SAFETY ABORT: " + $reason + " Pass -Force only if you are certain your EC supports EC[0x04] scaling.")
+    }
 }
 
 if ($DelaySeconds -lt 0) {
@@ -48,6 +121,8 @@ $mutex  = $null
 $owned  = $false
 
 try {
+    Assert-ProjectHookVariantCompatibility -AllowOverride:$Force -IsReadOnly:$ReadOnly
+
     if ($DelaySeconds -gt 0) { Start-Sleep -Seconds $DelaySeconds }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -307,7 +382,6 @@ public sealed class ProjectHookEcFast {
         Add-Type -TypeDefinition $cs
     }
 
-    # PawnIO's LpcACPIEC module requires this named mutex
     $mutex = New-Object -TypeName System.Threading.Mutex -ArgumentList $false, "Global\Access_EC"
     try {
         $owned = $mutex.WaitOne(5000)
@@ -316,7 +390,6 @@ public sealed class ProjectHookEcFast {
     }
     if (-not $owned) { throw "Could not acquire Access_EC mutex (RWEverything open?)" }
 
-    # Retry: at boot the PawnIO driver may not be ready yet
     $hr = -1
     for ($i = 1; $i -le 10; $i++) {
         $hr = [ProjectHookEcFast]::Open([ref]$handle)

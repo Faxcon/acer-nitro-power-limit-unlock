@@ -1,5 +1,5 @@
 # smbus_iin_task.ps1
-# Version: 0.2.0
+# Version: 0.3.0
 # Registers / manages the SmbusIinFix_Watchdog Scheduled Task.
 # Triggers:
 #   1. System Startup (Boot)
@@ -17,7 +17,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$ScriptVersion = "0.2.0"
+$ScriptVersion = "0.3.0"
 
 function Test-IsAdministrator {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -44,7 +44,7 @@ switch ($Action) {
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>SmbusIinFix - Maintains TI BQ24780S Charger IC IIN_HOST limit via PawnIO EC SMBus on Acer Nitro ANV16-42/61 (KH62H).</Description>
+    <Description>SmbusIinFix - Maintains TI BQ24780S Charger IC IIN_HOST limit via PawnIO EC SMBus on supported Compal Acer Nitro models.</Description>
     <Author>SmbusIinFix</Author>
   </RegistrationInfo>
   <Triggers>
@@ -146,10 +146,10 @@ switch ($Action) {
     "Status" {
         $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         if (-not $existing) {
-            Write-Output "Task '$TaskName': NOT INSTALLED"
+            Write-Output "Task        : NOT INSTALLED"
         } else {
             $info = Get-ScheduledTaskInfo -TaskName $TaskName
-            Write-Output ("Task '{0}': State={1}, LastRun={2}, LastResult=0x{3:X}" -f $TaskName, $existing.State, $info.LastRunTime, $info.LastTaskResult)
+            Write-Output ("Task        : '{0}' (State={1}, LastRun={2}, LastResult=0x{3:X})" -f $TaskName, $existing.State, $info.LastRunTime, $info.LastTaskResult)
         }
     }
 }

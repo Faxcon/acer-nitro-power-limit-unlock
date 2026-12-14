@@ -1,28 +1,130 @@
 # install_actpfix_task.ps1
-# Version: 0.2.0
-# Installs actpfix_pawnio.ps1 into %ProgramData%\actpfix and registers it
-# to run at startup, logon, and wake from Sleep/Hibernate.
+# Version: 0.3.0
+# Installs actpfix_pawnio.ps1 + actpfix_updater.ps1 into %ProgramData%\actpfix,
+# verifies laptop variant compatibility, registers startup/logon/wake Scheduled Task,
+# and sets up optional user-approved GitHub Release Toast notifications.
 # Works with Windows PowerShell 5.1 AND PowerShell 7+.
 #
 # Run in an elevated shell:
 #   powershell.exe -ExecutionPolicy Bypass -File .\install_actpfix_task.ps1
-#   pwsh           -ExecutionPolicy Bypass -File .\install_actpfix_task.ps1
 # Optional:
-#   powershell.exe -ExecutionPolicy Bypass -File .\install_actpfix_task.ps1 -TargetValue 0x08
+#   -TargetValue 0x08          Use 230W profile instead of default 0x07 (180W)
+#   -BootDelaySeconds 15       Startup delay
+#   -DisableUpdateCheck        Install without background update notifications
+#   -Force                     Override laptop variant compatibility check
+#   -Uninstall                 Remove task, update notifier, and %ProgramData%\actpfix
 
 param(
     [byte]$TargetValue = 0x07,
     [int]$BootDelaySeconds = 15,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$DisableUpdateCheck,
+    [switch]$Uninstall
 )
 
 $ErrorActionPreference = "Stop"
-$ScriptVersion = "0.2.0"
+$ScriptVersion = "0.3.0"
 $taskName = "ACTPFix (PawnIO)"
+$installDir = Join-Path $env:ProgramData "actpfix"
+
+function Test-IsAdministrator {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $pr = New-Object Security.Principal.WindowsPrincipal($id)
+    return $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+if (-not (Test-IsAdministrator)) {
+    throw "Please run this script in an elevated PowerShell (Run as Administrator)."
+}
+
+if ($Uninstall) {
+    Write-Output "=== Uninstalling ACTPFix ==="
+    foreach ($existingName in @($taskName, "AcerNitro_ACTP_180W_Fix")) {
+        if (Get-ScheduledTask -TaskName $existingName -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName $existingName -Confirm:$false
+        }
+    }
+    $upd = Join-Path $installDir "actpfix_updater.ps1"
+    if (Test-Path $upd) {
+        try { & $upd -Action Unregister } catch { }
+    } else {
+        if (Get-ScheduledTask -TaskName "ACTPFix_UpdateCheck" -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName "ACTPFix_UpdateCheck" -Confirm:$false
+        }
+    }
+    if ((Get-Location).Path -like "$installDir*") { Set-Location "$env:SystemDrive\" }
+    if (Test-Path $installDir) { Remove-Item -Path $installDir -Recurse -Force -ErrorAction SilentlyContinue }
+    try { if (Get-Command Remove-EventLog -ErrorAction SilentlyContinue) { Remove-EventLog -Source "ACTPFix" -ErrorAction SilentlyContinue } } catch { }
+    Write-Output "ACTPFix completely uninstalled."
+    exit 0
+}
+
+function Get-AcerNitroVariantInfo {
+    $csModel   = ""
+    $csSku     = ""
+    $prodName  = ""
+    $boardProd = ""
+    $biosVer   = ""
+    try {
+        $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue
+        if ($cs) { $csModel = [string]$cs.Model; $csSku = [string]$cs.SystemSKUNumber }
+    } catch { }
+    try {
+        $csp = Get-CimInstance -ClassName Win32_ComputerSystemProduct -ErrorAction SilentlyContinue
+        if ($csp) { $prodName = [string]$csp.Name }
+    } catch { }
+    try {
+        $bb = Get-CimInstance -ClassName Win32_BaseBoard -ErrorAction SilentlyContinue
+        if ($bb) { $boardProd = [string]$bb.Product }
+    } catch { }
+    try {
+        $bios = Get-CimInstance -ClassName Win32_BIOS -ErrorAction SilentlyContinue
+        if ($bios) { $biosVer = [string]$bios.SMBIOSBIOSVersion }
+    } catch { }
+
+    $combined = "$csModel $prodName $csSku $boardProd"
+    $variant = ""
+    if ($combined -match '(?i)\b(ANV\d{2}S?-[A-Z0-9]+)\b') {
+        $variant = $Matches[1].ToUpperInvariant()
+    }
+    return @{
+        Variant   = $variant
+        Model     = $csModel.Trim()
+        Product   = $prodName.Trim()
+        BaseBoard = $boardProd.Trim()
+        BiosVer   = $biosVer.Trim()
+    }
+}
+
 Write-Output ("ACTPFix Installer v" + $ScriptVersion)
 
-# No spaces in the path - spaces break cd / Task Scheduler argument parsing.
-$installDir = Join-Path $env:ProgramData "actpfix"
+# Variant pre-check before installing
+$vInfo = Get-AcerNitroVariantInfo
+Write-Output ("Detected system: Model='{0}', BaseBoard='{1}', BIOS='{2}', Variant='{3}'" -f $vInfo.Model, $vInfo.BaseBoard, $vInfo.BiosVer, $(if ($vInfo.Variant) { $vInfo.Variant } else { "UNKNOWN" }))
+$supported  = @("ANV15-41", "ANV15-42", "ANV15-A31", "ANV16S-41", "ANV16S-61", "ANV15-51", "ANV15-52", "ANV16-72", "ANV17-I31")
+$useSmbus   = @("ANV16-42", "ANV16-61", "ANV17-41", "ANV17-61", "ANV16S-71", "ANV16-71")
+$useHook    = @("ANV16-41")
+$factory180 = @("ANV16-A31")
+
+if ($vInfo.Variant -notin $supported) {
+    $msg = if ($vInfo.Variant -in $useSmbus) {
+        "Detected $($vInfo.Variant) (Compal SMBus lock). Do NOT install ACTPFix - use SmbusIinFix instead!"
+    } elseif ($vInfo.Variant -in $useHook) {
+        "Detected $($vInfo.Variant) (Compal ProjectHookDxe). Do NOT install ACTPFix - use ProjectHookFix instead!"
+    } elseif ($vInfo.Variant -in $factory180) {
+        "Detected $($vInfo.Variant) which ships with factory 180W (ACTP=0x07) - no fix needed."
+    } else {
+        "System variant '$($vInfo.Variant)' (Model='$($vInfo.Model)') is not in the verified ACTPFix list ($($supported -join ', '))."
+    }
+    if (-not $Force) {
+        throw ("VARIANT SAFETY ABORT: " + $msg + " Pass -Force to override.")
+    }
+    Write-Warning ("Variant check overridden with -Force: " + $msg)
+}
+
+if ($TargetValue -eq 0x06 -and (-not $Force)) {
+    throw "Safety abort: TargetValue 0x06 maps to 100W (0x0280) and must not be used. Use 0x07 (180W) or 0x08 (230W)."
+}
+
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
 
 # Find source files: beside this script, or in the current directory
@@ -34,19 +136,40 @@ if (-not (Test-Path $sourceScript)) {
     throw "actpfix_pawnio.ps1 not found next to installer or in current folder"
 }
 $script = Join-Path $installDir "actpfix_pawnio.ps1"
-Copy-Item -Path $sourceScript -Destination $script -Force
+if ($sourceScript -ne $script) { Copy-Item -Path $sourceScript -Destination $script -Force }
+
+$sourceInstaller = Join-Path $baseDir "install_actpfix_task.ps1"
+if ((Test-Path $sourceInstaller) -and ($sourceInstaller -ne (Join-Path $installDir "install_actpfix_task.ps1"))) {
+    Copy-Item -Path $sourceInstaller -Destination (Join-Path $installDir "install_actpfix_task.ps1") -Force
+}
+
+$sourceUpdater = Join-Path $baseDir "actpfix_updater.ps1"
+if (-not (Test-Path $sourceUpdater)) { $sourceUpdater = Join-Path (Get-Location).Path "actpfix_updater.ps1" }
+$installedUpdater = Join-Path $installDir "actpfix_updater.ps1"
+if ((Test-Path $sourceUpdater) -and ($sourceUpdater -ne $installedUpdater)) {
+    Copy-Item -Path $sourceUpdater -Destination $installedUpdater -Force
+}
 
 $sourceBlob = Join-Path $baseDir "LpcACPIEC.bin"
 if (-not (Test-Path $sourceBlob)) { $sourceBlob = Join-Path (Get-Location).Path "LpcACPIEC.bin" }
-if (Test-Path $sourceBlob) {
+if ((Test-Path $sourceBlob) -and ($sourceBlob -ne (Join-Path $installDir "LpcACPIEC.bin"))) {
     Copy-Item -Path $sourceBlob -Destination (Join-Path $installDir "LpcACPIEC.bin") -Force
 } elseif (-not (Test-Path (Join-Path $installDir "LpcACPIEC.bin"))) {
     Write-Output "NOTE: LpcACPIEC.bin not found locally - script will download latest release on first run."
 }
 
-# Use the built-in Windows PowerShell 5.1 for the scheduled task:
-# it is always present in System32 and therefore accessible to the SYSTEM
-# account (whose PATH may not contain pwsh). Scripts support 5.1 and 7+.
+# Save config.json (preserved across future updates)
+$targetHex = "0x" + ("{0:X2}" -f $TargetValue)
+$cfgObj = [ordered]@{
+    Version          = $ScriptVersion
+    TargetValue      = $targetHex
+    BootDelaySeconds = $BootDelaySeconds
+    Force            = [bool]$Force
+    CheckUpdates     = (-not $DisableUpdateCheck)
+}
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $installDir "config.json"), ($cfgObj | ConvertTo-Json -Depth 3), $utf8NoBom)
+
 $psExe = Join-Path $env:WINDIR "System32\WindowsPowerShell\v1.0\powershell.exe"
 if (-not (Test-Path $psExe)) {
     $cmd = Get-Command powershell.exe -ErrorAction SilentlyContinue
@@ -61,28 +184,24 @@ if (-not (Test-Path $psExe)) { throw "No PowerShell executable found" }
 Write-Output ("PowerShell: " + $psExe)
 Write-Output ("Script (permanent): " + $script)
 
-# Event log source (ignore if already registered or running under PS 7+)
 try {
     if (Get-Command New-EventLog -ErrorAction SilentlyContinue) {
         New-EventLog -LogName Application -Source "ACTPFix" -ErrorAction Stop | Out-Null
     }
 } catch { }
 
-# Remove existing (or legacy) tasks cleanly before registering the updated definition
 foreach ($existingName in @($taskName, "AcerNitro_ACTP_180W_Fix")) {
     if (Get-ScheduledTask -TaskName $existingName -ErrorAction SilentlyContinue) {
         Unregister-ScheduledTask -TaskName $existingName -Confirm:$false
     }
 }
 
-$targetHex = "0x" + ("{0:X2}" -f $TargetValue)
 $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script`" -DelaySeconds $BootDelaySeconds -TargetValue $targetHex"
 if ($Force) { $arguments += " -Force" }
 
 $startup = New-ScheduledTaskTrigger -AtStartup
 $logon   = New-ScheduledTaskTrigger -AtLogOn
 
-# Wake from Sleep (S3 / Modern Standby) and Hibernate (S4) triggers
 $eventTriggerClass = Get-CimClass -ClassName MSFT_TaskEventTrigger -Namespace Root/Microsoft/Windows/TaskScheduler
 
 $wakePower = New-CimInstance -CimClass $eventTriggerClass -ClientOnly
@@ -121,6 +240,14 @@ Register-ScheduledTask -TaskName $taskName `
     -Action $action -Trigger @($startup, $logon, $wakePower, $wakeKernel) `
     -Settings $settings -Principal $principal -Force | Out-Null
 
+# Register hybrid update detector (Toast + one-click acernitrofix:// protocol)
+if (Test-Path $installedUpdater) {
+    & $installedUpdater -Action Register
+    if ($DisableUpdateCheck) {
+        & $installedUpdater -Action DisableUpdateCheck
+    }
+}
+
 Write-Output ""
 Write-Output ("Registered: '" + $taskName + "' (TargetValue=" + $targetHex + ")")
 Write-Output "  - At startup          (SYSTEM)"
@@ -132,4 +259,5 @@ Write-Output ""
 Write-Output ("Verify : Get-ScheduledTask -TaskName '" + $taskName + "' | Get-ScheduledTaskInfo")
 Write-Output ("Run now: Start-ScheduledTask -TaskName '" + $taskName + "'")
 Write-Output ("Log    : " + (Join-Path $installDir "actpfix.log"))
-Write-Output ("Remove : Unregister-ScheduledTask -TaskName '" + $taskName + "' -Confirm:`$false")
+Write-Output ("Update : powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$installedUpdater`" -Action Update")
+Write-Output ("Remove : powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $installDir 'install_actpfix_task.ps1')`" -Uninstall")
